@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -12,6 +13,8 @@ import streamlit as st
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+if sys.platform == "darwin":
+    os.environ.setdefault("SDL_VIDEODRIVER", "offscreen")
 
 from riskdrive.agents import RuleBasedPolicy, SB3Policy  # noqa: E402
 from riskdrive.config import (  # noqa: E402
@@ -24,18 +27,26 @@ from riskdrive.evaluation import run_episode  # noqa: E402
 st.set_page_config(page_title="RiskDrive", page_icon="🚘", layout="wide")
 st.title("RiskDrive")
 st.caption("Compare safe-driving behavior under identical seeded highway scenarios.")
+st.info(
+    "All traffic travels to the right (→). The camera follows the green ego car, "
+    "so slower vehicles can appear to move backward relative to it."
+)
 
 models_dir = PROJECT_ROOT / "artifacts" / "models"
 model_files = sorted(models_dir.glob("*.zip"))
 agent_options = ["Rule-based baseline", *[path.name for path in model_files]]
+preferred_agent = "selfdrivev1.zip"
+default_agent_index = (
+    agent_options.index(preferred_agent) if preferred_agent in agent_options else 0
+)
 
 with st.sidebar:
     st.header("Experiment")
-    agent_name = st.selectbox("Agent", agent_options)
+    agent_name = st.selectbox("Agent", agent_options, index=default_agent_index)
     scenario_name = st.selectbox(
         "Traffic scenario",
         list(TRAFFIC_SCENARIOS),
-        index=list(TRAFFIC_SCENARIOS).index("dense"),
+        index=list(TRAFFIC_SCENARIOS).index("same_direction_flow"),
     )
     seed = st.number_input("Traffic seed", min_value=0, value=10_000, step=1)
     frame_delay = st.slider("Replay delay (seconds)", 0.0, 0.25, 0.04, 0.01)
@@ -47,6 +58,12 @@ with st.sidebar:
     reward_weights = RewardWeights(
         progress=st.slider("Progress", 0.0, 1.0, defaults.progress, 0.01),
         safe_speed=st.slider("Safe speed", 0.0, 1.0, defaults.safe_speed, 0.01),
+        speed_deficit=st.slider(
+            "Falling-behind penalty", 0.0, 1.0, defaults.speed_deficit, 0.01
+        ),
+        safe_overtake=st.slider(
+            "Safe-overtake reward", 0.0, 1.0, defaults.safe_overtake, 0.01
+        ),
         collision=st.slider("Collision penalty", 0.0, 15.0, defaults.collision, 0.25),
         near_collision=st.slider(
             "Near-collision penalty", 0.0, 3.0, defaults.near_collision, 0.05
@@ -69,7 +86,6 @@ with st.sidebar:
 
 simulation_column, metrics_column = st.columns([2, 1])
 frame_slot = simulation_column.empty()
-metrics_slot = metrics_column.empty()
 
 if run:
     scenario = TRAFFIC_SCENARIOS[scenario_name]
@@ -88,22 +104,23 @@ if run:
         )
 
     for frame in frames:
-        frame_slot.image(frame, channels="RGB", use_container_width=True)
+        frame_slot.image(frame, channels="RGB", width="stretch")
         if frame_delay:
             time.sleep(frame_delay)
 
     metrics = result.metrics
-    metrics_slot.metric("Outcome", "Success" if metrics["success"] else "Collision")
-    metrics_slot.metric("Average speed", f'{metrics["average_speed_mps"]:.1f} m/s')
-    metrics_slot.metric("Near-collisions", metrics["near_collisions"])
-    metrics_slot.metric("Lane changes", metrics["lane_changes"])
-    metrics_slot.metric("Hard brakes", metrics["hard_brakes"])
+    with metrics_column:
+        st.metric("Outcome", "Success" if metrics["success"] else "Collision")
+        st.metric("Average speed", f'{metrics["average_speed_mps"]:.1f} m/s')
+        st.metric("Near-collisions", metrics["near_collisions"])
+        st.metric("Lane changes", metrics["lane_changes"])
+        st.metric("Hard brakes", metrics["hard_brakes"])
     st.subheader("Episode metrics")
-    st.dataframe(pd.DataFrame([result.flat()]), use_container_width=True)
+    st.dataframe(pd.DataFrame([result.flat()]), width="stretch")
 else:
     frame_slot.info("Choose an agent and seed, then run a replay.")
     if not model_files:
-        metrics_slot.warning(
+        metrics_column.warning(
             "No trained .zip models found yet. The rule-based baseline is ready to run."
         )
 
@@ -112,6 +129,6 @@ if evaluation_files:
     st.subheader("Saved evaluation results")
     selected_file = st.selectbox("Evaluation file", evaluation_files, format_func=lambda p: p.name)
     evaluation_data = pd.read_csv(selected_file)
-    st.dataframe(evaluation_data, use_container_width=True)
+    st.dataframe(evaluation_data, width="stretch")
     if {"seed", "average_speed_mps"}.issubset(evaluation_data.columns):
         st.line_chart(evaluation_data, x="seed", y="average_speed_mps")

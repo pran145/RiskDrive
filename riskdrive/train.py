@@ -12,7 +12,7 @@ from stable_baselines3 import DQN
 from stable_baselines3.common.vec_env import DummyVecEnv, VecMonitor
 
 from riskdrive.agents import SB3Policy
-from riskdrive.config import CURRICULUM_LEVELS, REWARD_PROFILES
+from riskdrive.config import CURRICULUM_LEVELS, REWARD_PROFILES, TRAFFIC_SCENARIOS
 from riskdrive.environment import make_env
 from riskdrive.evaluation import evaluate_policy, summarize
 from riskdrive.visualization import TrainingVisualizer
@@ -57,31 +57,37 @@ def build_model(env: VecMonitor, seed: int, verbose: int = 1) -> DQN:
 def train_direct(
     *,
     reward_profile: str,
+    scenario: str,
     total_steps: int,
     seed: int,
     output_dir: Path,
     visualizer: TrainingVisualizer | None = None,
 ) -> tuple[DQN, dict[str, Any]]:
     env = vector_env(
-        "dense",
+        scenario,
         reward_profile,
         seed,
         render_mode="rgb_array" if visualizer else None,
     )
     try:
         if visualizer is not None:
-            visualizer.set_scenario("dense")
+            visualizer.set_scenario(scenario)
         model = build_model(env, seed)
         model.learn(
             total_timesteps=total_steps,
             progress_bar=False,
             callback=visualizer,
         )
-        model_path = output_dir / f"direct_{reward_profile}"
+        model_stem = (
+            f"direct_{reward_profile}"
+            if scenario == "dense"
+            else f"direct_{scenario}_{reward_profile}"
+        )
+        model_path = output_dir / model_stem
         model.save(model_path)
         return model, {
             "mode": "direct",
-            "scenario": "dense",
+            "scenario": scenario,
             "steps": total_steps,
             "model": f"{model_path}.zip",
         }
@@ -197,6 +203,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("direct", "curriculum"), required=True)
     parser.add_argument(
+        "--scenario",
+        choices=tuple(TRAFFIC_SCENARIOS),
+        default="dense",
+        help="Traffic scenario for direct training; curriculum mode uses its levels.",
+    )
+    parser.add_argument(
         "--profile",
         choices=tuple(REWARD_PROFILES),
         default="balanced",
@@ -270,7 +282,7 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     visualizer = None
     if args.visualize:
-        first_scenario = "dense" if args.mode == "direct" else CURRICULUM_LEVELS[0]
+        first_scenario = args.scenario if args.mode == "direct" else CURRICULUM_LEVELS[0]
         visualizer = TrainingVisualizer(
             output_dir=args.training_output_dir,
             run_name=f"{args.mode}_{args.profile}_seed{args.seed}",
@@ -282,6 +294,7 @@ def main() -> None:
     if args.mode == "direct":
         _model, report = train_direct(
             reward_profile=args.profile,
+            scenario=args.scenario,
             total_steps=args.steps,
             seed=args.seed,
             output_dir=args.output_dir,
@@ -309,7 +322,12 @@ def main() -> None:
             "rolling_window": args.visualization_window,
             "update_every_steps": args.visualization_update_steps,
         }
-    manifest = args.output_dir / f"{args.mode}_{args.profile}_manifest.json"
+    manifest_stem = (
+        f"direct_{args.scenario}_{args.profile}"
+        if args.mode == "direct" and args.scenario != "dense"
+        else f"{args.mode}_{args.profile}"
+    )
+    manifest = args.output_dir / f"{manifest_stem}_manifest.json"
     manifest.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     print(f"Training manifest: {manifest}")

@@ -17,6 +17,8 @@ class RewardWeights:
 
     progress: float
     safe_speed: float
+    speed_deficit: float
+    safe_overtake: float
     collision: float
     near_collision: float
     unsafe_lane_change: float
@@ -31,6 +33,8 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
     "aggressive": RewardWeights(
         progress=0.55,
         safe_speed=0.35,
+        speed_deficit=0.35,
+        safe_overtake=0.30,
         collision=4.0,
         near_collision=0.10,
         unsafe_lane_change=0.20,
@@ -40,6 +44,8 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
     "balanced": RewardWeights(
         progress=0.35,
         safe_speed=0.20,
+        speed_deficit=0.25,
+        safe_overtake=0.20,
         collision=7.0,
         near_collision=0.40,
         unsafe_lane_change=0.75,
@@ -49,6 +55,8 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
     "cautious": RewardWeights(
         progress=0.22,
         safe_speed=0.12,
+        speed_deficit=0.15,
+        safe_overtake=0.08,
         collision=10.0,
         near_collision=0.90,
         unsafe_lane_change=1.25,
@@ -67,6 +75,8 @@ class TrafficScenario:
     vehicles_density: float
     duration_seconds: int = 40
     target_speed_mps: float = 25.0
+    initial_lane_id: int | None = None
+    traffic_speed_range_mps: tuple[float, float] | None = None
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -92,6 +102,17 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         vehicles_count=18,
         vehicles_density=0.90,
         description="Moderate traffic with regular overtaking decisions.",
+    ),
+    "same_direction_flow": TrafficScenario(
+        name="same_direction_flow",
+        vehicles_count=18,
+        vehicles_density=0.75,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(21.0, 27.0),
+        description=(
+            "One-way traffic with a center-lane ego start and safe passing room."
+        ),
     ),
     "dense": TrafficScenario(
         name="dense",
@@ -139,7 +160,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "vehicles_count": scenario.vehicles_count,
         "vehicles_density": scenario.vehicles_density,
         "duration": scenario.duration_seconds,
-        "initial_lane_id": None,
+        "initial_lane_id": scenario.initial_lane_id,
         "controlled_vehicles": 1,
         "ego_spacing": 2,
         "collision_reward": 0.0,

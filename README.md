@@ -124,6 +124,32 @@ python -m riskdrive.train \
   --seed 42
 ```
 
+For a center-lane start with explicitly aligned, one-way traffic and room to
+practice passing, train on `same_direction_flow`:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile balanced \
+  --steps 250000 \
+  --seed 43 \
+  --visualize
+```
+
+This produces:
+
+```text
+artifacts/models/direct_same_direction_flow_balanced.zip
+```
+
+The scenario starts the ego vehicle in the center lane at 25 m/s. Background
+vehicles all face the same road direction and are paced between 21 and 27 m/s,
+creating realistic safe-overtaking opportunities. The balanced reward includes
+a falling-behind penalty and a safe-overtake bonus. These changes affect newly
+trained models only; the included `selfdrivev1` remains the preserved 53%
+benchmark.
+
 ### Watch training live
 
 Add `--visualize` to show the current highway frame and rolling learning
@@ -224,6 +250,10 @@ streamlit run dashboard/app.py
 The dashboard finds saved `.zip` models automatically. Select an agent,
 scenario, and traffic seed to replay comparable episodes. Reward sliders change
 how an episode is **scored**; they do not retrain a loaded model.
+The default dashboard scenario is `same_direction_flow`. All vehicles travel in
+the same world direction. Because the camera follows the green ego vehicle,
+slower vehicles can appear to move backward relative to the camera even though
+their forward heading and speed remain positive.
 
 To load the included model directly:
 

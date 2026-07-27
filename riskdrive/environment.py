@@ -32,16 +32,20 @@ class RiskDriveWrapper(gym.Wrapper):
         *,
         reward_weights: RewardWeights,
         target_speed_mps: float,
+        traffic_speed_range_mps: tuple[float, float] | None = None,
         near_gap_m: float = 8.0,
         near_ttc_s: float = 2.0,
         hard_brake_mps2: float = -4.0,
+        passing_gap_m: float = 45.0,
     ) -> None:
         super().__init__(env)
         self.reward_weights = reward_weights
         self.target_speed_mps = target_speed_mps
+        self.traffic_speed_range_mps = traffic_speed_range_mps
         self.near_gap_m = near_gap_m
         self.near_ttc_s = near_ttc_s
         self.hard_brake_mps2 = hard_brake_mps2
+        self.passing_gap_m = passing_gap_m
         self.episode_metrics = EpisodeMetrics()
         self._previous_state: DrivingState | None = None
         self._previous_near_collision = False
@@ -62,8 +66,28 @@ class RiskDriveWrapper(gym.Wrapper):
             near_ttc_s=self.near_ttc_s,
         )
 
+    def _initialize_same_direction_traffic(self) -> None:
+        """Align and pace background vehicles for the dedicated flow scenario."""
+
+        if self.traffic_speed_range_mps is None:
+            return
+        minimum_speed, maximum_speed = self.traffic_speed_range_mps
+        for vehicle in self.highway.road.vehicles:
+            if vehicle is self.highway.vehicle:
+                continue
+            lane = self.highway.road.network.get_lane(vehicle.lane_index)
+            longitudinal, _lateral = lane.local_coordinates(vehicle.position)
+            vehicle.heading = lane.heading_at(longitudinal)
+            speed = float(self.highway.np_random.uniform(minimum_speed, maximum_speed))
+            vehicle.speed = speed
+            if hasattr(vehicle, "target_speed"):
+                vehicle.target_speed = speed
+
     def reset(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
         observation, info = self.env.reset(**kwargs)
+        self._initialize_same_direction_traffic()
+        if self.traffic_speed_range_mps is not None:
+            observation = self.highway.observation_type.observe()
         self.episode_metrics = EpisodeMetrics()
         self._previous_state = self._state()
         self._previous_near_collision = self._previous_state.near_collision
@@ -97,12 +121,22 @@ class RiskDriveWrapper(gym.Wrapper):
             or current.nearest_behind_gap < self.near_gap_m
             or current.nearest_ahead_gap < self.near_gap_m
         )
+        safe_overtake = (
+            lane_change
+            and not unsafe_lane_change
+            and previous.nearest_ahead_gap < self.passing_gap_m
+        )
+        speed_deficit = max(self.target_speed_mps - current.speed, 0.0) / (
+            self.target_speed_mps
+        )
         acceleration = (current.speed - previous.speed) / dt
         hard_braking = acceleration <= self.hard_brake_mps2
 
         components = {
             "progress": float(progress_score),
             "safe_speed": float(safe_speed_score),
+            "speed_deficit": float(speed_deficit),
+            "safe_overtake": float(safe_overtake),
             "collision": float(collision),
             "near_collision": float(current.near_collision),
             "unsafe_lane_change": float(unsafe_lane_change),
@@ -113,6 +147,8 @@ class RiskDriveWrapper(gym.Wrapper):
         reward = (
             weights.progress * components["progress"]
             + weights.safe_speed * components["safe_speed"]
+            - weights.speed_deficit * components["speed_deficit"]
+            + weights.safe_overtake * components["safe_overtake"]
             - weights.collision * components["collision"]
             - weights.near_collision * components["near_collision"]
             - weights.unsafe_lane_change * components["unsafe_lane_change"]
@@ -174,4 +210,5 @@ def make_env(
         base_env,
         reward_weights=weights,
         target_speed_mps=scenario_config.target_speed_mps,
+        traffic_speed_range_mps=scenario_config.traffic_speed_range_mps,
     )
