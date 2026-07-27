@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import fmean, stdev
 from typing import Any, Iterable
@@ -21,6 +21,7 @@ class EpisodeResult:
     seed: int
     scenario: str
     metrics: dict[str, Any]
+    telemetry: list[dict[str, Any]] = field(default_factory=list)
 
     def flat(self) -> dict[str, Any]:
         return {"seed": self.seed, "scenario": self.scenario, **self.metrics}
@@ -43,10 +44,12 @@ def run_episode(
     )
     scenario_name = scenario if isinstance(scenario, str) else scenario.name
     frames: list[np.ndarray] = []
+    telemetry: list[dict[str, Any]] = []
     try:
-        observation, _info = env.reset(seed=seed)
+        observation, reset_info = env.reset(seed=seed)
         if capture_frames:
             frames.append(env.render())
+            telemetry.append(reset_info["riskdrive"])
 
         terminated = truncated = False
         final_info: dict[str, Any] = {}
@@ -55,9 +58,13 @@ def run_episode(
             observation, _reward, terminated, truncated, final_info = env.step(action)
             if capture_frames:
                 frames.append(env.render())
+                telemetry.append(final_info["riskdrive"])
 
         metrics = final_info["episode_metrics"]
-        return EpisodeResult(seed=seed, scenario=scenario_name, metrics=metrics), frames
+        result = EpisodeResult(
+            seed=seed, scenario=scenario_name, metrics=metrics, telemetry=telemetry
+        )
+        return result, frames
     finally:
         env.close()
 
