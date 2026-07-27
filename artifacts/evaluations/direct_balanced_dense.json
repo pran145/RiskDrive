@@ -1,0 +1,22 @@
+{
+  "metadata": {
+    "agent": "model",
+    "model": "artifacts/models/selfdrivev1.zip",
+    "reward_profile": "balanced",
+    "seed_start": 10000
+  },
+  "summary": {
+    "average_completion_time_seconds": 32.368,
+    "average_return": 66.66665691250873,
+    "average_speed_mps": 20.172196653104788,
+    "average_speed_standard_error": 0.01897245726278731,
+    "collision_rate": 0.47,
+    "episodes": 100,
+    "hard_brakes_per_episode": 2.84,
+    "lane_changes_per_episode": 0.91,
+    "near_collisions_per_episode": 0.48,
+    "scenario": "dense",
+    "success_rate": 0.53,
+    "unsafe_lane_changes_per_episode": 0.05
+  }
+}
