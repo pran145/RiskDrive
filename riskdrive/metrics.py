@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from math import inf, isfinite
-from typing import Any, Iterable
+from typing import Any
 
 
 @dataclass(frozen=True)

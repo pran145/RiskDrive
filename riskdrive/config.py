@@ -70,7 +70,7 @@ class TrafficScenario:
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
-    def with_overrides(self, **changes: Any) -> "TrafficScenario":
+    def with_overrides(self, **changes: Any) -> TrafficScenario:
         return replace(self, **changes)
 
 
@@ -173,4 +173,3 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
             "lateral": True,
         },
     }
-

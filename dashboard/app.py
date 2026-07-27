@@ -21,7 +21,6 @@ from riskdrive.config import (  # noqa: E402
 )
 from riskdrive.evaluation import run_episode  # noqa: E402
 
-
 st.set_page_config(page_title="RiskDrive", page_icon="🚘", layout="wide")
 st.title("RiskDrive")
 st.caption("Compare safe-driving behavior under identical seeded highway scenarios.")

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import fmean, stdev
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 
@@ -138,4 +139,3 @@ def save_results(
         json.dump(report, handle, indent=2, sort_keys=True)
 
     return csv_path, json_path
-

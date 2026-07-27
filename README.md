@@ -124,6 +124,43 @@ python -m riskdrive.train \
   --seed 42
 ```
 
+### Watch training live
+
+Add `--visualize` to show the current highway frame and rolling learning
+metrics while DQN trains:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --profile balanced \
+  --steps 250000 \
+  --seed 42 \
+  --visualize
+```
+
+The live window contains:
+
+- the car's current simulated traffic situation;
+- episode return and its rolling mean;
+- rolling success and collision rates; and
+- rolling near-collision and hard-braking counts.
+
+The display updates every 1,000 environment steps by default, avoiding the large
+slowdown caused by rendering every action. Adjust it with
+`--visualization-update-steps`; for example, `500` updates more often and
+`5000` minimizes overhead. The rolling graphs use 50 episodes by default and
+can be changed with `--visualization-window`.
+
+The visualization is also saved for later review:
+
+```text
+artifacts/training/direct_balanced_seed42_history.csv
+artifacts/training/direct_balanced_seed42_progress.png
+```
+
+The same flag works with curriculum training. The highway panel and CSV
+`scenario` column identify the active curriculum level.
+
 Curriculum training:
 
 ```bash
@@ -203,6 +240,8 @@ model = DQN.load("artifacts/models/selfdrivev1.zip")
   `riskdrive/config.py`.
 - DQN architecture and hyperparameters: `build_model()` in
   `riskdrive/train.py`.
+- Live training monitor: `TrainingVisualizer` in
+  `riskdrive/visualization.py`.
 - Near-miss threshold: `near_gap_m` and `near_ttc_s` in
   `RiskDriveWrapper`.
 - Hard-braking threshold: `hard_brake_mps2` in `RiskDriveWrapper`.

@@ -12,14 +12,21 @@ from stable_baselines3 import DQN
 from stable_baselines3.common.vec_env import DummyVecEnv, VecMonitor
 
 from riskdrive.agents import SB3Policy
-from riskdrive.config import CURRICULUM_LEVELS, REWARD_PROFILES, TRAFFIC_SCENARIOS
+from riskdrive.config import CURRICULUM_LEVELS, REWARD_PROFILES
 from riskdrive.environment import make_env
 from riskdrive.evaluation import evaluate_policy, summarize
+from riskdrive.visualization import TrainingVisualizer
 
 
-def vector_env(scenario: str, reward_profile: str, seed: int) -> VecMonitor:
+def vector_env(
+    scenario: str,
+    reward_profile: str,
+    seed: int,
+    *,
+    render_mode: str | None = None,
+) -> VecMonitor:
     def factory() -> Any:
-        return make_env(scenario, reward_profile)
+        return make_env(scenario, reward_profile, render_mode=render_mode)
 
     env = VecMonitor(DummyVecEnv([factory]))
     env.seed(seed)
@@ -53,11 +60,23 @@ def train_direct(
     total_steps: int,
     seed: int,
     output_dir: Path,
+    visualizer: TrainingVisualizer | None = None,
 ) -> tuple[DQN, dict[str, Any]]:
-    env = vector_env("dense", reward_profile, seed)
+    env = vector_env(
+        "dense",
+        reward_profile,
+        seed,
+        render_mode="rgb_array" if visualizer else None,
+    )
     try:
+        if visualizer is not None:
+            visualizer.set_scenario("dense")
         model = build_model(env, seed)
-        model.learn(total_timesteps=total_steps, progress_bar=False)
+        model.learn(
+            total_timesteps=total_steps,
+            progress_bar=False,
+            callback=visualizer,
+        )
         model_path = output_dir / f"direct_{reward_profile}"
         model.save(model_path)
         return model, {
@@ -67,6 +86,8 @@ def train_direct(
             "model": f"{model_path}.zip",
         }
     finally:
+        if visualizer is not None:
+            visualizer.finish()
         env.close()
 
 
@@ -79,6 +100,7 @@ def train_curriculum(
     promotion_episodes: int,
     promotion_success_rate: float,
     max_level_blocks: int,
+    visualizer: TrainingVisualizer | None = None,
 ) -> tuple[DQN, dict[str, Any]]:
     model: DQN | None = None
     active_env: VecMonitor | None = None
@@ -86,7 +108,14 @@ def train_curriculum(
 
     try:
         for level_index, scenario in enumerate(CURRICULUM_LEVELS):
-            next_env = vector_env(scenario, reward_profile, seed + level_index)
+            if visualizer is not None:
+                visualizer.set_scenario(scenario)
+            next_env = vector_env(
+                scenario,
+                reward_profile,
+                seed + level_index,
+                render_mode="rgb_array" if visualizer else None,
+            )
             if model is None:
                 model = build_model(next_env, seed)
             else:
@@ -104,6 +133,7 @@ def train_curriculum(
                     total_timesteps=steps_per_level,
                     reset_num_timesteps=False,
                     progress_bar=False,
+                    callback=visualizer,
                 )
                 block_checkpoint = checkpoint.with_name(f"{checkpoint.name}_block{block}")
                 model.save(block_checkpoint)
@@ -157,6 +187,8 @@ def train_curriculum(
             "levels": history,
         }
     finally:
+        if visualizer is not None:
+            visualizer.finish()
         if active_env is not None:
             active_env.close()
 
@@ -195,6 +227,29 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=Path("artifacts/models"),
     )
+    parser.add_argument(
+        "--visualize",
+        action="store_true",
+        help="Show live car and metric plots; also save CSV/PNG training history.",
+    )
+    parser.add_argument(
+        "--visualization-update-steps",
+        type=int,
+        default=1_000,
+        help="Redraw the training monitor after this many environment steps.",
+    )
+    parser.add_argument(
+        "--visualization-window",
+        type=int,
+        default=50,
+        help="Episode window used for rolling training metrics.",
+    )
+    parser.add_argument(
+        "--training-output-dir",
+        type=Path,
+        default=Path("artifacts/training"),
+        help="Destination for visualization CSV and PNG files.",
+    )
     return parser.parse_args()
 
 
@@ -205,18 +260,32 @@ def main() -> None:
         args.steps_per_level,
         args.promotion_episodes,
         args.max_level_blocks,
+        args.visualization_update_steps,
+        args.visualization_window,
     ) < 1:
         raise SystemExit("Training steps and promotion episodes must be positive.")
     if not 0 <= args.promotion_success_rate <= 1:
         raise SystemExit("--promotion-success-rate must be between 0 and 1.")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    visualizer = None
+    if args.visualize:
+        first_scenario = "dense" if args.mode == "direct" else CURRICULUM_LEVELS[0]
+        visualizer = TrainingVisualizer(
+            output_dir=args.training_output_dir,
+            run_name=f"{args.mode}_{args.profile}_seed{args.seed}",
+            scenario=first_scenario,
+            update_every_steps=args.visualization_update_steps,
+            rolling_window=args.visualization_window,
+        )
+
     if args.mode == "direct":
         _model, report = train_direct(
             reward_profile=args.profile,
             total_steps=args.steps,
             seed=args.seed,
             output_dir=args.output_dir,
+            visualizer=visualizer,
         )
     else:
         _model, report = train_curriculum(
@@ -227,11 +296,19 @@ def main() -> None:
             promotion_episodes=args.promotion_episodes,
             promotion_success_rate=args.promotion_success_rate,
             max_level_blocks=args.max_level_blocks,
+            visualizer=visualizer,
         )
 
     report["reward_profile"] = args.profile
     report["seed"] = args.seed
     report["created_at"] = datetime.now(timezone.utc).isoformat()
+    if visualizer is not None:
+        report["training_visualization"] = {
+            "history_csv": str(visualizer.csv_path),
+            "progress_png": str(visualizer.figure_path),
+            "rolling_window": args.visualization_window,
+            "update_every_steps": args.visualization_update_steps,
+        }
     manifest = args.output_dir / f"{args.mode}_{args.profile}_manifest.json"
     manifest.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

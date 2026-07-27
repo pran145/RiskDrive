@@ -19,7 +19,7 @@ class SB3Policy:
         self.deterministic = deterministic
 
     @classmethod
-    def load(cls, path: str | Path, deterministic: bool = True) -> "SB3Policy":
+    def load(cls, path: str | Path, deterministic: bool = True) -> SB3Policy:
         return cls(DQN.load(str(path)), deterministic=deterministic)
 
     def action(self, observation: Any, env: Any) -> int:
@@ -105,4 +105,3 @@ class RuleBasedPolicy:
         if float(ego.speed) > self.target_speed_mps + 1.0:
             return actions["SLOWER"]
         return actions["IDLE"]
-
