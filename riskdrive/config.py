@@ -106,6 +106,10 @@ class TrafficScenario:
     road_profile: str = "mixed_markings"
     hazard_profile: str = "none"
     variants: tuple[str, ...] = ()
+    flow_variants: tuple[str, ...] = ()
+    dynamic_hazard: bool = False
+    hazard_warmup_seconds: tuple[float, float] = (0.0, 0.0)
+    hazard_recovery_seconds: float = 0.0
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -234,22 +238,77 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
             "A sudden center-lane rockfall requiring one verified emergency escape."
         ),
     ),
-    "hazard_mixed": TrafficScenario(
-        name="hazard_mixed",
-        vehicles_count=0,
-        vehicles_density=1.0,
-        initial_lane_id=1,
-        variants=(
-            "hazard_broken_avoidance",
-            "hazard_solid_stop",
-            "hazard_solid_emergency",
-        ),
-        description=(
-            "A seeded composite scenario that samples one existing hazard and "
-            "road-marking situation per episode."
-        ),
-    ),
 }
+
+HAZARD_VARIANTS: tuple[str, ...] = (
+    "hazard_broken_avoidance",
+    "hazard_solid_stop",
+    "hazard_solid_emergency",
+)
+
+
+def _hazard_flow_scenario(
+    flow_name: str,
+    *,
+    warmup_seconds: tuple[float, float],
+) -> TrafficScenario:
+    """Create an additive dynamic-hazard version of an existing flow level."""
+
+    flow = TRAFFIC_SCENARIOS[flow_name]
+    return flow.with_overrides(
+        name=f"hazard_{flow_name}",
+        variants=HAZARD_VARIANTS,
+        dynamic_hazard=True,
+        hazard_warmup_seconds=warmup_seconds,
+        hazard_recovery_seconds=5.0,
+        description=(
+            f"{flow.description} A seeded natural-road hazard appears after "
+            "a normal-flow warmup."
+        ),
+    )
+
+
+TRAFFIC_SCENARIOS.update(
+    {
+        "hazard_flow_easy": _hazard_flow_scenario(
+            "flow_easy",
+            warmup_seconds=(10.0, 14.0),
+        ),
+        "hazard_flow_light": _hazard_flow_scenario(
+            "flow_light",
+            warmup_seconds=(9.0, 13.0),
+        ),
+        "hazard_flow_moderate": _hazard_flow_scenario(
+            "flow_moderate",
+            warmup_seconds=(8.0, 12.0),
+        ),
+        "hazard_flow_challenge": _hazard_flow_scenario(
+            "flow_challenge",
+            warmup_seconds=(7.0, 11.0),
+        ),
+        "hazard_mixed": TrafficScenario(
+            name="hazard_mixed",
+            vehicles_count=14,
+            vehicles_density=0.65,
+            initial_lane_id=1,
+            traffic_speed_range_mps=(22.0, 28.0),
+            variants=HAZARD_VARIANTS,
+            flow_variants=(
+                "flow_easy",
+                "flow_light",
+                "flow_moderate",
+                "flow_challenge",
+            ),
+            dynamic_hazard=True,
+            hazard_warmup_seconds=(8.0, 12.0),
+            hazard_recovery_seconds=5.0,
+            description=(
+                "A seeded composite that samples both a flow difficulty and a "
+                "natural-road hazard after a normal-flow warmup."
+            ),
+        ),
+    }
+)
 
 LEGACY_CURRICULUM_LEVELS: tuple[str, ...] = (
     "empty",
@@ -287,6 +346,20 @@ HAZARD_PROMOTION_THRESHOLDS: dict[str, float] = {
     "hazard_solid_emergency": 0.95,
 }
 
+HAZARD_FLOW_CURRICULUM_LEVELS: tuple[str, ...] = (
+    "hazard_flow_easy",
+    "hazard_flow_light",
+    "hazard_flow_moderate",
+    "hazard_flow_challenge",
+)
+
+HAZARD_FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
+    "hazard_flow_easy": 0.80,
+    "hazard_flow_light": 0.85,
+    "hazard_flow_moderate": 0.90,
+    "hazard_flow_challenge": 0.95,
+}
+
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
 
 OBSERVATION_MODES: tuple[str, ...] = (
@@ -301,6 +374,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
     """Translate a scenario into a HighwayEnv configuration dictionary."""
 
     config = {
+        "scenario_name": scenario.name,
         "lanes_count": 3,
         "vehicles_count": scenario.vehicles_count,
         "vehicles_density": scenario.vehicles_density,
@@ -317,8 +391,12 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "simulation_frequency": 15,
         "policy_frequency": 5,
         "other_vehicles_type": scenario.other_vehicles_type,
+        "traffic_speed_range_mps": scenario.traffic_speed_range_mps,
         "road_profile": scenario.road_profile,
         "hazard_profile": scenario.hazard_profile,
+        "dynamic_hazard": scenario.dynamic_hazard,
+        "hazard_warmup_seconds": scenario.hazard_warmup_seconds,
+        "hazard_recovery_seconds": scenario.hazard_recovery_seconds,
         "observation": {
             "type": "Kinematics",
             "vehicles_count": 10,
@@ -349,5 +427,21 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
                 "hazard_profile": TRAFFIC_SCENARIOS[variant_name].hazard_profile,
             }
             for variant_name in scenario.variants
+        )
+    if scenario.flow_variants:
+        config["flow_variants"] = tuple(
+            {
+                "name": flow_name,
+                "vehicles_count": TRAFFIC_SCENARIOS[flow_name].vehicles_count,
+                "vehicles_density": TRAFFIC_SCENARIOS[flow_name].vehicles_density,
+                "initial_lane_id": TRAFFIC_SCENARIOS[flow_name].initial_lane_id,
+                "traffic_speed_range_mps": TRAFFIC_SCENARIOS[
+                    flow_name
+                ].traffic_speed_range_mps,
+                "other_vehicles_type": TRAFFIC_SCENARIOS[
+                    flow_name
+                ].other_vehicles_type,
+            }
+            for flow_name in scenario.flow_variants
         )
     return config

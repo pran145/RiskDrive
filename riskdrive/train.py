@@ -20,6 +20,8 @@ from riskdrive.config import (
     FLOW_CURRICULUM_LEVELS,
     FLOW_PROMOTION_THRESHOLDS,
     HAZARD_CURRICULUM_LEVELS,
+    HAZARD_FLOW_CURRICULUM_LEVELS,
+    HAZARD_FLOW_PROMOTION_THRESHOLDS,
     HAZARD_PROMOTION_THRESHOLDS,
     LEGACY_CURRICULUM_LEVELS,
     OBSERVATION_MODES,
@@ -440,11 +442,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--curriculum-kind",
-        choices=("flow", "hazard", "legacy"),
+        choices=("flow", "hazard", "hazard_flow", "legacy"),
         default="flow",
         help=(
-            "Flow uses same-direction traffic; hazard progresses from legal "
-            "avoidance to emergency solid-line escape."
+            "Flow uses same-direction traffic; hazard progresses through "
+            "isolated road hazards; hazard_flow adds dynamic hazards to "
+            "increasing flow difficulty."
         ),
     )
     parser.add_argument(
@@ -603,6 +606,9 @@ def main() -> None:
     elif args.curriculum_kind == "hazard":
         curriculum_levels = HAZARD_CURRICULUM_LEVELS
         promotion_thresholds = dict(HAZARD_PROMOTION_THRESHOLDS)
+    elif args.curriculum_kind == "hazard_flow":
+        curriculum_levels = HAZARD_FLOW_CURRICULUM_LEVELS
+        promotion_thresholds = dict(HAZARD_FLOW_PROMOTION_THRESHOLDS)
     else:
         curriculum_levels = LEGACY_CURRICULUM_LEVELS
         promotion_thresholds = {

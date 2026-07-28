@@ -4,6 +4,8 @@ import pytest
 
 from riskdrive.config import (
     HAZARD_CURRICULUM_LEVELS,
+    HAZARD_FLOW_CURRICULUM_LEVELS,
+    HAZARD_FLOW_PROMOTION_THRESHOLDS,
     HAZARD_PROMOTION_THRESHOLDS,
     TRAFFIC_SCENARIOS,
 )
@@ -24,6 +26,23 @@ def test_hazard_curriculum_reaches_emergency_escape_last() -> None:
         HAZARD_PROMOTION_THRESHOLDS[level]
         for level in HAZARD_CURRICULUM_LEVELS
     ] == [0.85, 0.90, 0.95]
+
+
+def test_hazard_flow_curriculum_increases_traffic_difficulty() -> None:
+    assert HAZARD_FLOW_CURRICULUM_LEVELS == (
+        "hazard_flow_easy",
+        "hazard_flow_light",
+        "hazard_flow_moderate",
+        "hazard_flow_challenge",
+    )
+    assert [
+        TRAFFIC_SCENARIOS[level].vehicles_count
+        for level in HAZARD_FLOW_CURRICULUM_LEVELS
+    ] == [6, 10, 14, 22]
+    assert [
+        HAZARD_FLOW_PROMOTION_THRESHOLDS[level]
+        for level in HAZARD_FLOW_CURRICULUM_LEVELS
+    ] == [0.80, 0.85, 0.90, 0.95]
 
 
 def test_hazard_promotion_rejects_success_with_lane_request_spam() -> None:
@@ -70,10 +89,43 @@ def test_mixed_hazard_is_additive_and_keeps_original_scenarios_unchanged() -> No
         "hazard_solid_stop",
         "hazard_solid_emergency",
     )
+    assert mixed.flow_variants == (
+        "flow_easy",
+        "flow_light",
+        "flow_moderate",
+        "flow_challenge",
+    )
+    assert mixed.dynamic_hazard is True
     assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].variants == ()
     assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].road_profile == "all_broken"
     assert TRAFFIC_SCENARIOS["hazard_solid_stop"].road_profile == "all_solid"
     assert TRAFFIC_SCENARIOS["hazard_solid_emergency"].road_profile == "all_solid"
+    assert TRAFFIC_SCENARIOS["flow_easy"].dynamic_hazard is False
+    assert TRAFFIC_SCENARIOS["flow_challenge"].variants == ()
+
+
+@pytest.mark.parametrize(
+    ("combined_name", "flow_name"),
+    (
+        ("hazard_flow_easy", "flow_easy"),
+        ("hazard_flow_light", "flow_light"),
+        ("hazard_flow_moderate", "flow_moderate"),
+        ("hazard_flow_challenge", "flow_challenge"),
+    ),
+)
+def test_hazard_flow_levels_inherit_existing_flow_without_mutating_it(
+    combined_name: str,
+    flow_name: str,
+) -> None:
+    combined = TRAFFIC_SCENARIOS[combined_name]
+    flow = TRAFFIC_SCENARIOS[flow_name]
+
+    assert combined.vehicles_count == flow.vehicles_count
+    assert combined.vehicles_density == flow.vehicles_density
+    assert combined.traffic_speed_range_mps == flow.traffic_speed_range_mps
+    assert combined.variants == TRAFFIC_SCENARIOS["hazard_mixed"].variants
+    assert combined.dynamic_hazard is True
+    assert flow.dynamic_hazard is False
 
 
 def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
@@ -89,22 +141,37 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             "rockfall_solid_emergency",
         ),
     }
-    selected_by_seed: dict[int, str] = {}
+    selected_by_seed: dict[int, tuple[str, str, float]] = {}
     try:
         for seed in range(30):
             _observation, info = env.reset(seed=seed)
             selected = info["scenario_variant"]
-            selected_by_seed[seed] = selected
-            assert (
-                env.highway.config["road_profile"],
-                env.highway.config["hazard_profile"],
-            ) == expected_profiles[selected]
+            flow = info["flow_variant"]
+            activation_time = info["hazard_event"]["activation_time_s"]
+            selected_by_seed[seed] = (selected, flow, activation_time)
+            assert env.highway.config["road_profile"] == expected_profiles[selected][0]
+            assert env.highway.pending_hazard_profile == expected_profiles[selected][1]
+            assert env.highway.config["hazard_profile"] == "none"
+            assert info["hazard_event"]["phase"] == "normal_flow"
+            assert info["hazard_context"]["detected"] is False
 
-        assert set(selected_by_seed.values()) == set(expected_profiles)
+        assert {value[0] for value in selected_by_seed.values()} == set(
+            expected_profiles
+        )
+        assert {value[1] for value in selected_by_seed.values()} == {
+            "flow_easy",
+            "flow_light",
+            "flow_moderate",
+            "flow_challenge",
+        }
 
         for seed, expected in selected_by_seed.items():
             _observation, info = env.reset(seed=seed)
-            assert info["scenario_variant"] == expected
+            assert (
+                info["scenario_variant"],
+                info["flow_variant"],
+                info["hazard_event"]["activation_time_s"],
+            ) == expected
     finally:
         env.close()
 
@@ -119,6 +186,11 @@ def test_mixed_hazard_runs_the_selected_situation_rules() -> None:
             if selected in checked:
                 continue
             actions = env._action_indexes()
+            activated = env.highway.activate_pending_hazard(
+                env.highway.hazard_activation_time_s
+            )
+            assert activated is True
+            assert env.highway.hazard_phase == "hazard_active"
 
             if selected == "hazard_broken_avoidance":
                 assert env._boundary(-1).marking is BoundaryType.BROKEN_WHITE
@@ -151,6 +223,33 @@ def test_mixed_hazard_runs_the_selected_situation_rules() -> None:
             "hazard_solid_stop",
             "hazard_solid_emergency",
         }
+    finally:
+        env.close()
+
+
+def test_dynamic_hazard_waits_for_warmup_and_has_recovery_phase() -> None:
+    env = make_env("hazard_flow_easy")
+    try:
+        _observation, info = env.reset(seed=40)
+        activation_time = info["hazard_event"]["activation_time_s"]
+
+        assert activation_time >= 10.0
+        assert info["hazard_event"]["phase"] == "normal_flow"
+        assert env.highway.activate_pending_hazard(activation_time - 0.1) is False
+        assert env.highway.hazard_field.active is False
+        assert env.highway.activate_pending_hazard(activation_time) is True
+        assert env.highway.hazard_field.active is True
+
+        env.highway.mark_hazard_resolved(activation_time + 2.0)
+        assert env.highway.hazard_phase == "recovery"
+        assert (
+            env.highway.hazard_recovery_complete(activation_time + 6.9)
+            is False
+        )
+        assert (
+            env.highway.hazard_recovery_complete(activation_time + 7.0)
+            is True
+        )
     finally:
         env.close()
 

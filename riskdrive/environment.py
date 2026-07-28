@@ -170,9 +170,13 @@ class RiskDriveWrapper(gym.Wrapper):
     def _initialize_same_direction_traffic(self) -> None:
         """Align and pace background vehicles for a one-way flow scenario."""
 
-        if self.traffic_speed_range_mps is None:
+        configured_range = self.highway.config.get(
+            "traffic_speed_range_mps",
+            self.traffic_speed_range_mps,
+        )
+        if configured_range is None:
             return
-        minimum_speed, maximum_speed = self.traffic_speed_range_mps
+        minimum_speed, maximum_speed = configured_range
         for vehicle in self._road_entities():
             if vehicle is self.highway.vehicle:
                 continue
@@ -654,6 +658,8 @@ class RiskDriveWrapper(gym.Wrapper):
         info["hazard_context"] = self._hazard_snapshot(
             self._previous_state
         ).to_dict()
+        if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
+            info["hazard_event"] = self.highway.dynamic_hazard_context()
         active_variant = getattr(
             self.highway,
             "active_scenario_variant",
@@ -661,6 +667,13 @@ class RiskDriveWrapper(gym.Wrapper):
         )
         if active_variant is not None:
             info["scenario_variant"] = active_variant
+        active_flow_variant = getattr(
+            self.highway,
+            "active_flow_variant",
+            None,
+        )
+        if active_flow_variant is not None:
+            info["flow_variant"] = active_flow_variant
         info["observation_version"] = (
             "road_rules_hazards_v2"
             if self.road_observation
@@ -671,6 +684,8 @@ class RiskDriveWrapper(gym.Wrapper):
     def step(
         self, action: int
     ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+        elapsed_before_step = self.episode_metrics.steps / self.policy_frequency
+        self.highway.activate_pending_hazard(elapsed_before_step)
         requested_action = int(action)
         effective_action, shield_reason = self._apply_optional_guards(
             requested_action
@@ -737,8 +752,19 @@ class RiskDriveWrapper(gym.Wrapper):
             and not hazard_collision
         )
         hazard_objective_completed = safe_hazard_stop or hazard_cleared
-        if hazard_objective_completed and not terminated:
-            truncated = True
+        elapsed_after_step = (
+            self.episode_metrics.steps + 1
+        ) / self.policy_frequency
+        if hazard_objective_completed:
+            self.highway.mark_hazard_resolved(elapsed_after_step)
+            if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
+                if (
+                    self.highway.hazard_recovery_complete(elapsed_after_step)
+                    and not terminated
+                ):
+                    truncated = True
+            elif not terminated:
+                truncated = True
         average_speed = (
             self.episode_metrics.speed_sum + current.speed
         ) / (self.episode_metrics.steps + 1)
@@ -851,6 +877,8 @@ class RiskDriveWrapper(gym.Wrapper):
         info["riskdrive"] = serializable_state(current)
         info["road_context"] = self.highway.road_context(current.x)
         info["hazard_context"] = hazard.to_dict()
+        if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
+            info["hazard_event"] = self.highway.dynamic_hazard_context()
         active_variant = getattr(
             self.highway,
             "active_scenario_variant",
@@ -858,6 +886,13 @@ class RiskDriveWrapper(gym.Wrapper):
         )
         if active_variant is not None:
             info["scenario_variant"] = active_variant
+        active_flow_variant = getattr(
+            self.highway,
+            "active_flow_variant",
+            None,
+        )
+        if active_flow_variant is not None:
+            info["flow_variant"] = active_flow_variant
         info["control"] = control_info
         info["safety_shield"] = {
             "enabled": self.safety_shield or self.necessary_lane_changes_only,
@@ -887,8 +922,16 @@ class RiskDriveWrapper(gym.Wrapper):
                 minimum_success_speed_mps=self.minimum_success_speed_mps,
             )
             episode_metrics["terminated_early"] = bool(terminated and not truncated)
+            if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
+                episode_metrics["success"] = bool(
+                    episode_metrics["success"]
+                    and metrics.hazard_objective_completed
+                )
+                episode_metrics["hazard_phase"] = self.highway.hazard_phase
             if active_variant is not None:
                 episode_metrics["scenario_variant"] = active_variant
+            if active_flow_variant is not None:
+                episode_metrics["flow_variant"] = active_flow_variant
             info["episode_metrics"] = episode_metrics
 
         self._previous_state = current

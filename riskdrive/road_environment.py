@@ -126,22 +126,150 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 "road_profile": "mixed_markings",
                 "hazard_profile": "none",
                 "scenario_variants": (),
+                "flow_variants": (),
+                "dynamic_hazard": False,
+                "hazard_warmup_seconds": (0.0, 0.0),
+                "hazard_recovery_seconds": 0.0,
                 "speed_limit": 30.0,
             }
         )
         return config
 
     def _reset(self) -> None:
-        """Select one reproducible composite variant before building the road."""
+        """Select reproducible flow and hazard variants before building the road."""
+
+        flow_variants = tuple(self.config.get("flow_variants", ()))
+        self.active_flow_variant: str | None = None
+        if flow_variants:
+            flow = flow_variants[int(self.np_random.integers(len(flow_variants)))]
+            for key in (
+                "vehicles_count",
+                "vehicles_density",
+                "initial_lane_id",
+                "traffic_speed_range_mps",
+                "other_vehicles_type",
+            ):
+                self.config[key] = flow[key]
+            self.active_flow_variant = str(flow["name"])
+        elif (
+            bool(self.config.get("dynamic_hazard", False))
+            and str(self.config.get("scenario_name", "")).startswith(
+                "hazard_flow_"
+            )
+        ):
+            self.active_flow_variant = str(self.config["scenario_name"])[
+                len("hazard_") :
+            ]
 
         variants = tuple(self.config.get("scenario_variants", ()))
         self.active_scenario_variant: str | None = None
+        planned_hazard_profile: str | None = None
         if variants:
             selected = variants[int(self.np_random.integers(len(variants)))]
             self.config["road_profile"] = selected["road_profile"]
-            self.config["hazard_profile"] = selected["hazard_profile"]
+            planned_hazard_profile = str(selected["hazard_profile"])
             self.active_scenario_variant = str(selected["name"])
+
+        self.dynamic_hazard_enabled = bool(self.config.get("dynamic_hazard", False))
+        self.pending_hazard_profile = (
+            planned_hazard_profile if self.dynamic_hazard_enabled else None
+        )
+        if planned_hazard_profile is not None:
+            self.config["hazard_profile"] = (
+                "none"
+                if self.dynamic_hazard_enabled
+                else planned_hazard_profile
+            )
+        warmup_min, warmup_max = self.config.get(
+            "hazard_warmup_seconds",
+            (0.0, 0.0),
+        )
+        self.hazard_activation_time_s = float(
+            self.np_random.uniform(warmup_min, warmup_max)
+        )
+        self.hazard_activated_at_s: float | None = None
+        self.hazard_resolved_at_s: float | None = None
+        self.hazard_phase = (
+            "normal_flow"
+            if self.dynamic_hazard_enabled and self.pending_hazard_profile
+            else "static"
+        )
+        self.hazard_corridor_vehicles_removed = 0
         super()._reset()
+
+    def _remove_vehicles_from_hazard_corridor(
+        self,
+        field: HazardField,
+    ) -> int:
+        """Reserve a deterministic response corridor around a spawned hazard."""
+
+        if not field.hazards:
+            return 0
+        ego = self.vehicle
+        ego_x = float(ego.position[0])
+        corridor_end = max(hazard.end_m for hazard in field.hazards) + 25.0
+        kept = []
+        removed = 0
+        for vehicle in self.road.vehicles:
+            if vehicle is ego:
+                kept.append(vehicle)
+                continue
+            vehicle_x = float(vehicle.position[0])
+            if ego_x - 30.0 <= vehicle_x <= corridor_end:
+                removed += 1
+            else:
+                kept.append(vehicle)
+        self.road.vehicles = kept
+        return removed
+
+    def activate_pending_hazard(self, elapsed_seconds: float) -> bool:
+        """Spawn the selected hazard after normal flow and reserve response space."""
+
+        if (
+            self.hazard_phase != "normal_flow"
+            or self.pending_hazard_profile is None
+            or elapsed_seconds < self.hazard_activation_time_s
+        ):
+            return False
+        profile = HAZARD_PROFILES[self.pending_hazard_profile]
+        field = HazardField.resolve(
+            profile,
+            ego_x_m=float(self.vehicle.position[0]),
+            lane_count=int(self.config["lanes_count"]),
+        )
+        self.hazard_corridor_vehicles_removed = (
+            self._remove_vehicles_from_hazard_corridor(field)
+        )
+        self.hazard_field = field
+        self._create_hazard_obstacles(field)
+        self.config["hazard_profile"] = self.pending_hazard_profile
+        self.hazard_activated_at_s = elapsed_seconds
+        self.hazard_phase = "hazard_active"
+        return True
+
+    def mark_hazard_resolved(self, elapsed_seconds: float) -> None:
+        if self.dynamic_hazard_enabled and self.hazard_phase == "hazard_active":
+            self.hazard_resolved_at_s = elapsed_seconds
+            self.hazard_phase = "recovery"
+
+    def hazard_recovery_complete(self, elapsed_seconds: float) -> bool:
+        if self.hazard_resolved_at_s is None:
+            return False
+        recovery_seconds = float(self.config.get("hazard_recovery_seconds", 0.0))
+        return elapsed_seconds - self.hazard_resolved_at_s >= recovery_seconds
+
+    def dynamic_hazard_context(self) -> dict[str, str | float | int | None]:
+        """Return state-machine telemetry for dashboards and evaluation."""
+
+        return {
+            "phase": self.hazard_phase,
+            "flow_variant": self.active_flow_variant,
+            "hazard_variant": self.active_scenario_variant,
+            "activation_time_s": self.hazard_activation_time_s,
+            "activated_at_s": self.hazard_activated_at_s,
+            "resolved_at_s": self.hazard_resolved_at_s,
+            "corridor_vehicles_removed": self.hazard_corridor_vehicles_removed,
+        }
 
     @property
     def road_profile(self) -> RoadProfile:
@@ -250,7 +378,10 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             ego_x_m=ego_x,
             lane_count=lane_count,
         )
-        for hazard in self.hazard_field.hazards:
+        self._create_hazard_obstacles(self.hazard_field)
+
+    def _create_hazard_obstacles(self, field: HazardField) -> None:
+        for hazard in field.hazards:
             for lane_id in hazard.blocked_lanes:
                 lane_index = self._lane_index_at(hazard.center_m, lane_id)
                 lane = self.road.network.get_lane(lane_index)

@@ -228,10 +228,26 @@ The promotion gates are 85%, 90%, and 95%. The dashboard exposes all three
 hazard collisions and the stage-specific behavior: disciplined ordinary
 requests, a safe stop, or a verified emergency escape.
 
-`hazard_mixed` is an additional composite scenario. Each seeded episode selects
-one of the three existing hazard situations without changing their definitions,
-then reports the selection as `scenario_variant` in reset, step, and final
-episode telemetry.
+The additive `hazard_flow_easy`, `hazard_flow_light`,
+`hazard_flow_moderate`, and `hazard_flow_challenge` scenarios preserve their
+matching flow level, run normal traffic first, then dynamically activate one of
+the three existing hazard situations. `hazard_mixed` samples both the flow
+difficulty and hazard type. A five-second recovery phase follows successful
+avoidance, so the replay does not end immediately. Telemetry reports the
+selected `flow_variant`, `scenario_variant`, and event phase.
+
+Train the four flow-with-hazard levels in order with:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind hazard_flow \
+  --profile safety_v2 \
+  --observation-mode road_rules \
+  --steps-per-level 200000 \
+  --seed 47 \
+  --run-name hazard_flow_seed47
+```
 
 ## Evaluate a learned model
 

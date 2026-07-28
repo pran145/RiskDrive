@@ -395,6 +395,16 @@ if run:
                 "Selected situation",
                 metrics["scenario_variant"].replace("_", " ").title(),
             )
+        if "flow_variant" in metrics:
+            st.metric(
+                "Flow level",
+                metrics["flow_variant"].replace("_", " ").title(),
+            )
+        if "hazard_phase" in metrics:
+            st.metric(
+                "Hazard phase",
+                metrics["hazard_phase"].replace("_", " ").title(),
+            )
         st.metric("Near-collisions", metrics["near_collisions"])
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])
