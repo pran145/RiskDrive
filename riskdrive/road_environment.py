@@ -380,6 +380,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 "hazard_recovery_seconds": 0.0,
                 "hazard_sensor_range_m": None,
                 "rear_end_risk": False,
+                "rear_end_additive_actors": False,
                 "rear_end_trigger_seconds": (0.0, 0.0),
                 "rear_end_collision_probability": 0.0,
                 "rear_end_near_miss_probability": 0.0,
@@ -860,7 +861,11 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             rear_end_actor_count = 0
             if self.rear_end_event_enabled:
                 self._create_rear_end_pair()
-                rear_end_actor_count = 2
+                rear_end_actor_count = (
+                    0
+                    if bool(self.config.get("rear_end_additive_actors", False))
+                    else 2
+                )
 
             if self.dynamic_hazard_enabled and self.pending_hazard_profile is None:
                 self._create_hazards()

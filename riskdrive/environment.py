@@ -115,6 +115,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self._last_control_x = 0.0
         self._last_safety_action = SafetyAction.NONE
         self._hazard_stop_recorded = False
+        self._hazard_brake_latched = False
         self._hazard_diversion_vehicle_ids: set[int] = set()
         self._roadside_origin_x: float | None = None
         self._roadside_center_y: float | None = None
@@ -517,7 +518,29 @@ class RiskDriveWrapper(gym.Wrapper):
         request_accepted = False
         request_rejected = False
         existing_update = self._advance_lane_change(state)
+        hazard = self._hazard_snapshot(state)
+        hazard_blocks_current_lane = (
+            hazard.detected and isfinite(hazard.current_lane_distance_m)
+        )
+        if not hazard_blocks_current_lane:
+            self._hazard_brake_latched = False
         safety_decision = self.safety.decide(self._safety_assessment(state))
+        if (
+            safety_decision.action is SafetyAction.EMERGENCY_BRAKE
+            and hazard_blocks_current_lane
+        ):
+            self._hazard_brake_latched = True
+        elif (
+            safety_decision.action is SafetyAction.NONE
+            and self._hazard_brake_latched
+            and not self.lane_change.active
+        ):
+            safety_decision = SafetyDecision(
+                SafetyAction.EMERGENCY_BRAKE,
+                "hazard_brake_hold",
+                hazard.braking_sufficient,
+                hazard.required_stopping_distance_m,
+            )
         processed_action = requested_action
         lane_event = (
             existing_update.event
@@ -675,6 +698,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.lane_change = LaneChangeController()
         self._last_safety_action = SafetyAction.NONE
         self._hazard_stop_recorded = False
+        self._hazard_brake_latched = False
         self._hazard_diversion_vehicle_ids = set()
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane = None
@@ -1181,7 +1205,7 @@ def make_env(
         config["offscreen_rendering"] = True
         config["screen_width"] = 1280
         config["screen_height"] = 520
-        config["scaling"] = 4.5 if scenario_config.rear_end_risk else 6.5
+        config["scaling"] = 6.5
     base_env = RiskDriveHighwayEnv(
         config=config,
         render_mode=render_mode,

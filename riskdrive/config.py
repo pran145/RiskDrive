@@ -112,6 +112,7 @@ class TrafficScenario:
     hazard_recovery_seconds: float = 0.0
     hazard_sensor_range_m: float | None = None
     rear_end_risk: bool = False
+    rear_end_additive_actors: bool = False
     rear_end_trigger_seconds: tuple[float, float] = (0.0, 0.0)
     rear_end_collision_probability: float = 0.0
     rear_end_near_miss_probability: float = 0.0
@@ -203,6 +204,35 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
             "Two distant forward-moving NPCs collide with each other, settle "
             "into a stationary wreck, and become an obstacle for approaching "
             "traffic."
+        ),
+    ),
+    "rear_end_flow": TrafficScenario(
+        name="rear_end_flow",
+        vehicles_count=14,
+        vehicles_density=0.65,
+        duration_seconds=45,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(22.0, 28.0),
+        road_profile="mixed_markings",
+        flow_variants=(
+            "flow_easy",
+            "flow_light",
+            "flow_moderate",
+            "same_direction_flow",
+            "flow_challenge",
+        ),
+        hazard_sensor_range_m=320.0,
+        rear_end_risk=True,
+        rear_end_additive_actors=True,
+        rear_end_trigger_seconds=(1.5, 3.0),
+        rear_end_collision_probability=1.0,
+        rear_end_near_miss_probability=0.0,
+        other_vehicles_type=(
+            "riskdrive.road_environment.HazardAwareIDMVehicle"
+        ),
+        description=(
+            "A full same-direction flow remains active while two additional "
+            "NPCs collide ahead and become a wreck for all traffic to avoid."
         ),
     ),
     "dense": TrafficScenario(
@@ -406,7 +436,7 @@ HAZARD_FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
 DASHBOARD_SCENARIOS: tuple[str, ...] = (
     *FLOW_CURRICULUM_LEVELS,
     "hazard_mixed",
-    "rear_end_risk",
+    "rear_end_flow",
 )
 
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
@@ -448,6 +478,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "hazard_recovery_seconds": scenario.hazard_recovery_seconds,
         "hazard_sensor_range_m": scenario.hazard_sensor_range_m,
         "rear_end_risk": scenario.rear_end_risk,
+        "rear_end_additive_actors": scenario.rear_end_additive_actors,
         "rear_end_trigger_seconds": scenario.rear_end_trigger_seconds,
         "rear_end_collision_probability": (
             scenario.rear_end_collision_probability
@@ -522,7 +553,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
                 "other_vehicles_type": TRAFFIC_SCENARIOS[
                     flow_name
                 ].other_vehicles_type
-                if not scenario.dynamic_hazard
+                if not (scenario.dynamic_hazard or scenario.rear_end_risk)
                 else "riskdrive.road_environment.HazardAwareIDMVehicle",
             }
             for flow_name in scenario.flow_variants

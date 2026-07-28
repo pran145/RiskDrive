@@ -8,16 +8,62 @@ from riskdrive.environment import make_env
 from riskdrive.evaluation import run_episode
 
 
-def test_rear_end_risk_is_one_additive_dashboard_scenario() -> None:
+def test_legacy_rear_end_risk_is_preserved_but_hidden() -> None:
     scenario = TRAFFIC_SCENARIOS["rear_end_risk"]
 
     assert scenario.rear_end_risk is True
+    assert scenario.rear_end_additive_actors is False
     assert scenario.rear_end_trigger_seconds == (1.5, 3.0)
     assert scenario.rear_end_collision_probability == pytest.approx(1.0)
     assert scenario.rear_end_near_miss_probability == pytest.approx(0.0)
     assert scenario.hazard_sensor_range_m == pytest.approx(320.0)
-    assert DASHBOARD_SCENARIOS.count("rear_end_risk") == 1
+    assert "rear_end_risk" not in DASHBOARD_SCENARIOS
     assert TRAFFIC_SCENARIOS["flow_light"].rear_end_risk is False
+
+
+def test_rear_end_flow_is_the_only_dashboard_rear_end_scenario() -> None:
+    scenario = TRAFFIC_SCENARIOS["rear_end_flow"]
+
+    assert scenario.rear_end_risk is True
+    assert scenario.rear_end_additive_actors is True
+    assert scenario.road_profile == "mixed_markings"
+    assert scenario.flow_variants == (
+        "flow_easy",
+        "flow_light",
+        "flow_moderate",
+        "same_direction_flow",
+        "flow_challenge",
+    )
+    assert DASHBOARD_SCENARIOS.count("rear_end_flow") == 1
+
+
+def test_rear_end_flow_keeps_full_flow_and_adds_two_crash_actors() -> None:
+    scenario = TRAFFIC_SCENARIOS["rear_end_flow"]
+    env = make_env("rear_end_flow")
+    seen_flows: set[str] = set()
+    try:
+        for seed in range(30):
+            _observation, info = env.reset(seed=seed)
+            flow_name = str(info["flow_variant"])
+            seen_flows.add(flow_name)
+            flow = TRAFFIC_SCENARIOS[flow_name]
+            actors = [
+                vehicle
+                for vehicle in env.highway.road.vehicles
+                if hasattr(vehicle, "riskdrive_rear_end_actor")
+            ]
+
+            assert len(actors) == 2
+            assert len(env.highway.road.vehicles) == flow.vehicles_count + 3
+            assert (
+                env.highway.config["other_vehicles_type"]
+                == "riskdrive.road_environment.HazardAwareIDMVehicle"
+            )
+            assert env.highway.road_profile.name == "mixed_markings"
+
+        assert seen_flows == set(scenario.flow_variants)
+    finally:
+        env.close()
 
 
 def test_rear_end_layout_is_seeded_and_variable() -> None:

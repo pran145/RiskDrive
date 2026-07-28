@@ -56,7 +56,7 @@ def test_dashboard_hides_individual_hazard_scenarios_without_deleting_them() -> 
         "same_direction_flow",
         "flow_challenge",
         "hazard_mixed",
-        "rear_end_risk",
+        "rear_end_flow",
     )
     hidden = {
         "hazard_broken_avoidance",
@@ -66,6 +66,7 @@ def test_dashboard_hides_individual_hazard_scenarios_without_deleting_them() -> 
         "hazard_flow_light",
         "hazard_flow_moderate",
         "hazard_flow_challenge",
+        "rear_end_risk",
     }
     assert hidden.isdisjoint(DASHBOARD_SCENARIOS)
     assert hidden.issubset(TRAFFIC_SCENARIOS)
