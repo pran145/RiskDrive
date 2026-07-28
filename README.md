@@ -359,16 +359,28 @@ The dark Autonomy Visualizer finds saved `.zip` models automatically. Select an
 agent, scenario, and traffic seed to replay comparable episodes. Reward sliders
 change how an episode is **scored**; they do not retrain a loaded model.
 Lane-safety observations are detected from the saved model automatically.
+Use **Random test** to select one of the same-direction scenarios plus a random
+seed from the complete 32-bit simulation range (`0`–`4,294,967,295`) and start
+the replay immediately.
 
-Dashboard replays enable disciplined runtime lane control. The guard allows a
-pass only when the current lane is blocked, the destination has at least 25 m
-of front clearance and 18 m of rear clearance, time-to-collision margins are
-at least 4 seconds, and the new lane offers a clear advantage. It then permits
-one safe return to the original lane. A 2.4-second cooldown prevents weaving
-without forcing the vehicle to stay in one lane for the full episode. Guard
+Dashboard replays enable request-only, last-resort lane control. The runtime
+never initiates a pass by itself. It considers a lane change only when the AI
+explicitly requests `LANE_LEFT` or `LANE_RIGHT`, the current lane is blocked
+within 20 m, the destination has at least 25 m of front clearance and 18 m of
+rear clearance, time-to-collision margins are at least 4 seconds, and the new
+lane offers a clear advantage. It then permits one requested safe return to the
+original lane. A 2.4-second cooldown prevents weaving without forcing the
+vehicle to stay in one lane for the full episode. Guard
 interventions are displayed separately so the filtered demo is not confused
 with raw-policy performance; the reported 92.8% final test remains an
 unshielded result.
+Dashboard replays also use smooth car-following control. The ego vehicle reacts
+by 15 m (three car lengths) or when time-to-collision falls below 4 seconds,
+targets 7.5 m of bumper-to-bumper clearance, and treats 5 m as the minimum
+buffer. One-metre-per-second target-speed increments reduce sudden braking.
+When the lead vehicle is slower, smooth following remains the default; a pass
+can happen only as a last resort after the AI requests it and the lane guard
+confirms that the destination lane is safe.
 The default dashboard scenario is `flow_challenge`. All vehicles travel in
 the same world direction. Dashboard replays use a roadside camera that remains
 fixed while traffic moves left-to-right, then cuts to the next highway section

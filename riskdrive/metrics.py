@@ -28,6 +28,8 @@ class EpisodeMetrics:
     unsafe_lane_changes: int = 0
     near_collisions: int = 0
     hard_brakes: int = 0
+    minimum_following_gap_m: float = 100.0
+    following_gap_violations: int = 0
     shield_interventions: int = 0
     collision: bool = False
 
@@ -50,6 +52,8 @@ class EpisodeMetrics:
             "unsafe_lane_changes": self.unsafe_lane_changes,
             "near_collisions": self.near_collisions,
             "hard_brakes": self.hard_brakes,
+            "minimum_following_gap_m": self.minimum_following_gap_m,
+            "following_gap_violations": self.following_gap_violations,
             "shield_interventions": self.shield_interventions,
             "collision": self.collision,
             "horizon_completed": horizon_completed,

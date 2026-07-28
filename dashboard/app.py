@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -23,6 +24,8 @@ from riskdrive.config import (  # noqa: E402
     RewardWeights,
 )
 from riskdrive.evaluation import run_episode  # noqa: E402
+
+MAX_SIMULATION_SEED = 2**32 - 1
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -237,6 +240,10 @@ default_agent_index = next(
     ),
     0,
 )
+if "riskdrive_scenario" not in st.session_state:
+    st.session_state["riskdrive_scenario"] = "flow_challenge"
+if "riskdrive_seed" not in st.session_state:
+    st.session_state["riskdrive_seed"] = 50_002
 
 with st.sidebar:
     st.markdown('<div class="sidebar-brand">RiskDrive</div>', unsafe_allow_html=True)
@@ -251,12 +258,24 @@ with st.sidebar:
         for name in TRAFFIC_SCENARIOS
         if name.startswith("flow_") or name == "same_direction_flow"
     ]
+    random_test = st.button("🎲 Random test", use_container_width=True)
+    if random_test:
+        st.session_state["riskdrive_scenario"] = random.choice(demo_scenarios)
+        st.session_state["riskdrive_seed"] = random.randint(0, MAX_SIMULATION_SEED)
     scenario_name = st.selectbox(
         "Traffic scenario",
         demo_scenarios,
-        index=demo_scenarios.index("flow_challenge"),
+        index=None,
+        key="riskdrive_scenario",
     )
-    seed = st.number_input("Traffic seed", min_value=0, value=50_002, step=1)
+    seed = st.number_input(
+        "Traffic seed",
+        min_value=0,
+        max_value=MAX_SIMULATION_SEED,
+        value=None,
+        step=1,
+        key="riskdrive_seed",
+    )
     frame_delay = st.slider("Replay delay", 0.0, 0.15, 0.03, 0.01)
     safety_shield = st.checkbox(
         "Emergency braking guard",
@@ -318,12 +337,23 @@ with st.sidebar:
                 0.5,
             ),
         )
-    run = st.button("Start autonomy replay", type="primary", use_container_width=True)
+    manual_run = st.button(
+        "Start autonomy replay",
+        type="primary",
+        use_container_width=True,
+    )
+    run = manual_run or random_test
+
+if random_test:
+    st.toast(
+        f"Random test selected: {scenario_name.replace('_', ' ')} • seed {int(seed)}",
+        icon="🎲",
+    )
 
 telemetry_columns = st.columns(4)
 telemetry_columns[0].metric("AI model", agent_name.removesuffix(".zip"))
 telemetry_columns[1].metric("Scenario", scenario_name.replace("_", " ").title())
-telemetry_columns[2].metric("Lane policy", "Pass + safe return")
+telemetry_columns[2].metric("Lane policy", "Request-only / last resort")
 telemetry_columns[3].metric("Traffic direction", "Forward only")
 
 st.write("")
@@ -349,6 +379,7 @@ if run:
             observation_mode="auto",
             safety_shield=safety_shield,
             necessary_lane_changes_only=True,
+            smooth_following=True,
         )
 
     for index, frame in enumerate(frames):
@@ -378,6 +409,14 @@ if run:
         st.metric("Near-collisions", metrics["near_collisions"])
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])
+        st.metric(
+            "Closest bumper gap",
+            f'{metrics["minimum_following_gap_m"]:.1f} m',
+        )
+        st.metric(
+            "Sub-1-car gap events",
+            metrics["following_gap_violations"],
+        )
         st.metric("Guard interventions", metrics["shield_interventions"])
         st.caption(
             "A guard intervention means the runtime rejected or replaced a requested action."
@@ -391,7 +430,7 @@ else:
           <div class="cockpit-road">╱│╲</div>
           <div class="cockpit-state">Select a seed and start the autonomy replay</div>
           <div style="color:#8f9aaa;margin-top:8px;">
-            Blue path guidance • same-direction traffic • disciplined passing
+            Blue path guidance • same-direction traffic • request-only lane changes
           </div>
         </div>
         """,
@@ -407,10 +446,10 @@ else:
             """,
             unsafe_allow_html=True,
         )
-        st.metric("Minimum front clearance", "25 m")
-        st.metric("Minimum rear clearance", "18 m")
-        st.metric("Target-lane TTC", "≥ 4 s")
-        st.metric("Lane-change cooldown", "2.4 s")
+        st.metric("Following target", "7.5 m / 1.5 cars")
+        st.metric("Minimum buffer", "5 m / 1 car")
+        st.metric("Braking response", "≤ 15 m or TTC ≤ 4 s")
+        st.metric("Lane changes", "AI request + last resort")
     if not model_files:
         metrics_column.warning(
             "No trained .zip models found yet. The rule-based baseline is ready to run."

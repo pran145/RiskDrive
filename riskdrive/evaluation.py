@@ -39,6 +39,7 @@ def run_episode(
     observation_mode: str = "auto",
     safety_shield: bool = False,
     necessary_lane_changes_only: bool = False,
+    smooth_following: bool = False,
 ) -> tuple[EpisodeResult, list[np.ndarray]]:
     """Run exactly one episode and return metrics plus optional RGB frames."""
 
@@ -57,6 +58,7 @@ def run_episode(
         observation_mode=resolved_observation_mode,
         safety_shield=safety_shield,
         necessary_lane_changes_only=necessary_lane_changes_only,
+        smooth_following=smooth_following,
     )
     scenario_name = scenario if isinstance(scenario, str) else scenario.name
     frames: list[np.ndarray] = []
@@ -88,6 +90,7 @@ def evaluate_policy(
     observation_mode: str = "auto",
     safety_shield: bool = False,
     necessary_lane_changes_only: bool = False,
+    smooth_following: bool = False,
 ) -> list[EpisodeResult]:
     return [
         run_episode(
@@ -98,6 +101,7 @@ def evaluate_policy(
             observation_mode=observation_mode,
             safety_shield=safety_shield,
             necessary_lane_changes_only=necessary_lane_changes_only,
+            smooth_following=smooth_following,
         )[0]
         for seed in seeds
     ]
@@ -135,6 +139,12 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "lane_changes_per_episode": mean("lane_changes"),
         "unsafe_lane_changes_per_episode": mean("unsafe_lane_changes"),
         "hard_brakes_per_episode": mean("hard_brakes"),
+        "minimum_following_gap_m": min(
+            float(row["minimum_following_gap_m"]) for row in rows
+        ),
+        "following_gap_violations_per_episode": mean(
+            "following_gap_violations"
+        ),
         "shield_interventions_per_episode": mean("shield_interventions"),
         "average_return": mean("return"),
     }

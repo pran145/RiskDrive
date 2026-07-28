@@ -213,6 +213,140 @@ def test_disciplined_lane_guard_allows_one_safe_return_after_pass() -> None:
         env.close()
 
 
+def test_smooth_following_uses_one_mps_speed_steps() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        smooth_following=True,
+    )
+    try:
+        env.reset(seed=10_000)
+        target_speeds = env.unwrapped.action_type.target_speeds
+
+        assert target_speeds[0] == 0.0
+        assert target_speeds[-1] == 32.0
+        assert np.diff(target_speeds).tolist() == [1.0] * 32
+    finally:
+        env.close()
+
+
+def test_smooth_following_brakes_gradually_when_safe_pass_is_unavailable() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        smooth_following=True,
+        necessary_lane_changes_only=True,
+    )
+    try:
+        _observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        current_lane = int(ego.lane_index[2])
+        lead_vehicle = next(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego and int(vehicle.lane_index[2]) == current_lane
+        )
+        lead_vehicle.position[0] = ego.position[0] + 20.0
+        lead_vehicle.speed = ego.speed - 5.0
+        for vehicle in highway.road.vehicles:
+            if vehicle is ego or vehicle is lead_vehicle:
+                continue
+            if int(vehicle.lane_index[2]) != current_lane:
+                vehicle.position[0] = ego.position[0] + 6.0
+
+        idle = highway.action_type.actions_indexes["IDLE"]
+        slower = highway.action_type.actions_indexes["SLOWER"]
+        previous_target_speed = float(ego.target_speed)
+        _observation, _reward, _terminated, _truncated, info = env.step(idle)
+
+        assert info["safety_shield"]["reason"] == "smooth_following_brake"
+        assert info["safety_shield"]["effective_action"] == slower
+        assert previous_target_speed - float(ego.target_speed) <= 1.0
+        assert info["reward_components"]["hard_braking"] == 0.0
+    finally:
+        env.close()
+
+
+def test_smooth_following_never_initiates_lane_change_without_request() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        smooth_following=True,
+        necessary_lane_changes_only=True,
+    )
+    try:
+        _observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        current_lane = int(ego.lane_index[2])
+        lead_vehicle = next(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego and int(vehicle.lane_index[2]) == current_lane
+        )
+        lead_vehicle.position[0] = ego.position[0] + 18.0
+        lead_vehicle.speed = ego.speed - 5.0
+        for index, vehicle in enumerate(highway.road.vehicles):
+            if vehicle is ego or vehicle is lead_vehicle:
+                continue
+            direction = 1.0 if index % 2 == 0 else -1.0
+            vehicle.position[0] = ego.position[0] + direction * (90.0 + index)
+            vehicle.speed = ego.speed
+
+        idle = highway.action_type.actions_indexes["IDLE"]
+        slower = highway.action_type.actions_indexes["SLOWER"]
+        _observation, _reward, _terminated, _truncated, info = env.step(idle)
+
+        assert info["safety_shield"]["reason"] == "smooth_following_brake"
+        assert info["safety_shield"]["effective_action"] == slower
+        assert info["lane_change_guard"]["return_lane"] is None
+    finally:
+        env.close()
+
+
+def test_denied_lane_return_falls_back_to_smooth_braking() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        smooth_following=True,
+        necessary_lane_changes_only=True,
+    )
+    try:
+        _observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        current_lane = int(ego.lane_index[2])
+        return_lane = current_lane + 1
+        env._lane_change_return_lane = return_lane
+        env._lane_change_cooldown_remaining = 0
+
+        lead_vehicle = next(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego and int(vehicle.lane_index[2]) == current_lane
+        )
+        lead_vehicle.position[0] = ego.position[0] + 18.0
+        lead_vehicle.speed = ego.speed - 5.0
+        return_lane_vehicle = next(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego and int(vehicle.lane_index[2]) == return_lane
+        )
+        return_lane_vehicle.position[0] = ego.position[0] + 6.0
+        return_lane_vehicle.speed = ego.speed
+
+        lane_right = highway.action_type.actions_indexes["LANE_RIGHT"]
+        slower = highway.action_type.actions_indexes["SLOWER"]
+        _observation, _reward, _terminated, _truncated, info = env.step(lane_right)
+
+        assert info["safety_shield"]["reason"] == "smooth_following_brake"
+        assert info["safety_shield"]["effective_action"] == slower
+        assert info["reward_components"]["hard_braking"] == 0.0
+    finally:
+        env.close()
+
+
 def test_success_requires_minimum_average_speed_when_configured() -> None:
     metrics = EpisodeMetrics(steps=10, speed_sum=100, collision=False)
 

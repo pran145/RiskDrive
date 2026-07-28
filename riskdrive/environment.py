@@ -52,8 +52,15 @@ class RiskDriveWrapper(gym.Wrapper):
         shield_gap_m: float = 12.0,
         shield_ttc_s: float = 2.5,
         necessary_lane_changes_only: bool = False,
-        lane_change_need_gap_m: float = 55.0,
-        lane_change_need_ttc_s: float = 10.0,
+        smooth_following: bool = False,
+        assumed_car_length_m: float = 5.0,
+        following_response_gap_m: float = 15.0,
+        following_target_gap_m: float = 7.5,
+        following_minimum_gap_m: float = 5.0,
+        following_response_ttc_s: float = 4.0,
+        slow_lead_margin_mps: float = 2.0,
+        lane_change_need_gap_m: float = 20.0,
+        lane_change_need_ttc_s: float = 6.0,
         lane_change_front_clearance_m: float = 25.0,
         lane_change_rear_clearance_m: float = 18.0,
         lane_change_target_ttc_s: float = 4.0,
@@ -78,6 +85,13 @@ class RiskDriveWrapper(gym.Wrapper):
         self.shield_gap_m = shield_gap_m
         self.shield_ttc_s = shield_ttc_s
         self.necessary_lane_changes_only = necessary_lane_changes_only
+        self.smooth_following = smooth_following
+        self.assumed_car_length_m = assumed_car_length_m
+        self.following_response_gap_m = following_response_gap_m
+        self.following_target_gap_m = following_target_gap_m
+        self.following_minimum_gap_m = following_minimum_gap_m
+        self.following_response_ttc_s = following_response_ttc_s
+        self.slow_lead_margin_mps = slow_lead_margin_mps
         self.lane_change_need_gap_m = lane_change_need_gap_m
         self.lane_change_need_ttc_s = lane_change_need_ttc_s
         self.lane_change_front_clearance_m = lane_change_front_clearance_m
@@ -90,6 +104,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.episode_metrics = EpisodeMetrics()
         self._previous_state: DrivingState | None = None
         self._previous_near_collision = False
+        self._previous_following_gap_violation = False
         self._roadside_origin_x: float | None = None
         self._roadside_center_y: float | None = None
         self._roadside_anchor: _RoadsideCameraAnchor | None = None
@@ -140,6 +155,10 @@ class RiskDriveWrapper(gym.Wrapper):
         self._lane_change_return_lane = None
         self._previous_state = self._state()
         self._previous_near_collision = self._previous_state.near_collision
+        self._previous_following_gap_violation = (
+            self._following_clearance(self._previous_state)
+            < self.following_minimum_gap_m
+        )
         info = dict(info)
         info["riskdrive"] = serializable_state(self._previous_state)
         return observation, info
@@ -192,6 +211,28 @@ class RiskDriveWrapper(gym.Wrapper):
                     rear_ttc = min(rear_ttc, absolute_gap / closing_speed)
         return ahead_gap, behind_gap, front_ttc, rear_ttc
 
+    def _front_vehicle_speed(self, lane: int) -> float:
+        """Return the speed of the closest vehicle ahead in one lane."""
+
+        ego = self.highway.vehicle
+        closest_gap = float("inf")
+        closest_speed = float("inf")
+        for vehicle in self.highway.road.vehicles:
+            if vehicle is ego or int(vehicle.lane_index[2]) != lane:
+                continue
+            gap = float(vehicle.position[0] - ego.position[0])
+            if 0 <= gap < closest_gap:
+                closest_gap = gap
+                closest_speed = float(vehicle.speed)
+        return closest_speed
+
+    def _following_clearance(self, state: DrivingState) -> float:
+        """Convert center-to-center simulator distance to bumper clearance."""
+
+        if not np.isfinite(state.nearest_ahead_gap):
+            return float("inf")
+        return max(state.nearest_ahead_gap - self.assumed_car_length_m, 0.0)
+
     def _lane_change_target(
         self,
         action: int,
@@ -241,11 +282,18 @@ class RiskDriveWrapper(gym.Wrapper):
         current_ahead, _current_behind, current_front_ttc, _current_rear_ttc = (
             self._lane_safety(lane)
         )
+        lead_speed = self._front_vehicle_speed(lane)
+        slower_lead = (
+            current_ahead <= self.lane_change_need_gap_m
+            and lead_speed <= self.target_speed_mps - self.slow_lead_margin_mps
+            and lead_speed < float(self.highway.vehicle.speed) - 0.5
+        )
         lane_is_blocked = (
             current_ahead <= self.lane_change_need_gap_m
             and (
                 current_front_ttc <= self.lane_change_need_ttc_s
                 or current_ahead <= self.near_gap_m * 1.5
+                or slower_lead
             )
         )
         if not lane_is_blocked:
@@ -260,6 +308,30 @@ class RiskDriveWrapper(gym.Wrapper):
         self._lane_change_cooldown_remaining = self.lane_change_cooldown_steps
         return action, None
 
+    def _smooth_following_guard(
+        self,
+        action: int,
+        actions: dict[str, int],
+    ) -> tuple[int, str | None]:
+        """Apply gradual car-following control when a safe pass is unavailable."""
+
+        current = self._state()
+        gap = self._following_clearance(current)
+        closing = np.isfinite(current.time_to_collision)
+        must_slow = (
+            gap <= self.following_minimum_gap_m
+            or current.time_to_collision <= self.following_response_ttc_s
+            or (gap <= self.following_response_gap_m and closing)
+        )
+        if must_slow:
+            if action == actions["SLOWER"]:
+                return action, None
+            return actions["SLOWER"], "smooth_following_brake"
+
+        if action == actions["FASTER"] and gap <= self.following_response_gap_m:
+            return actions["IDLE"], "following_gap_hold"
+        return action, None
+
     def _apply_action_guards(self, action: int) -> tuple[int, str | None]:
         actions = self._action_map()
         lane = int(self.highway.vehicle.lane_index[2])
@@ -267,9 +339,22 @@ class RiskDriveWrapper(gym.Wrapper):
 
         if self.necessary_lane_changes_only and target_lane is not None:
             guarded_action, reason = self._disciplined_lane_change_guard(action, actions)
-            if reason is not None or guarded_action != action:
+            if reason is None and guarded_action == action:
+                return action, None
+            if self.smooth_following:
+                following_action, following_reason = self._smooth_following_guard(
+                    guarded_action,
+                    actions,
+                )
+                if following_reason is not None:
+                    return following_action, following_reason
+            return guarded_action, reason
+
+        if self.smooth_following:
+            guarded_action, reason = self._smooth_following_guard(action, actions)
+            if reason is not None:
                 return guarded_action, reason
-            return action, None
+            action = guarded_action
 
         if not self.safety_shield:
             return action, None
@@ -419,6 +504,19 @@ class RiskDriveWrapper(gym.Wrapper):
             current.near_collision and not self._previous_near_collision
         )
         metrics.hard_brakes += int(hard_braking)
+        following_clearance = self._following_clearance(current)
+        if np.isfinite(following_clearance):
+            metrics.minimum_following_gap_m = min(
+                metrics.minimum_following_gap_m,
+                following_clearance,
+            )
+        following_gap_violation = (
+            following_clearance < self.following_minimum_gap_m
+        )
+        metrics.following_gap_violations += int(
+            following_gap_violation
+            and not self._previous_following_gap_violation
+        )
         metrics.shield_interventions += int(shield_reason is not None)
         metrics.collision = metrics.collision or collision
 
@@ -427,7 +525,11 @@ class RiskDriveWrapper(gym.Wrapper):
         info["reward_components"] = components
         info["riskdrive_reward"] = float(reward)
         info["safety_shield"] = {
-            "enabled": self.safety_shield or self.necessary_lane_changes_only,
+            "enabled": (
+                self.safety_shield
+                or self.necessary_lane_changes_only
+                or self.smooth_following
+            ),
             "intervened": shield_reason is not None,
             "reason": shield_reason,
             "requested_action": requested_action,
@@ -438,6 +540,14 @@ class RiskDriveWrapper(gym.Wrapper):
             "disciplined": self.necessary_lane_changes_only,
             "cooldown_remaining": self._lane_change_cooldown_remaining,
             "return_lane": self._lane_change_return_lane,
+        }
+        info["following_controller"] = {
+            "enabled": self.smooth_following,
+            "assumed_car_length_m": self.assumed_car_length_m,
+            "response_gap_m": self.following_response_gap_m,
+            "target_gap_m": self.following_target_gap_m,
+            "minimum_gap_m": self.following_minimum_gap_m,
+            "response_ttc_s": self.following_response_ttc_s,
         }
         if terminated or truncated:
             episode_metrics = metrics.to_dict(
@@ -450,6 +560,7 @@ class RiskDriveWrapper(gym.Wrapper):
 
         self._previous_state = current
         self._previous_near_collision = current.near_collision
+        self._previous_following_gap_violation = following_gap_violation
         return observation, float(reward), terminated, truncated, info
 
 
@@ -520,6 +631,7 @@ def make_env(
     observation_mode: str = "kinematics",
     safety_shield: bool = False,
     necessary_lane_changes_only: bool = False,
+    smooth_following: bool = False,
 ) -> gym.Env:
     """Create an unseeded environment; pass the seed to ``env.reset``."""
 
@@ -534,6 +646,12 @@ def make_env(
     if observation_mode not in OBSERVATION_MODES:
         raise ValueError(f"observation_mode must be one of {OBSERVATION_MODES}")
     config = highway_config(scenario_config)
+    if smooth_following:
+        # A 1 m/s speed grid keeps each high-level SLOWER command gradual.
+        # The saved DQN action space remains unchanged at five actions.
+        config["action"]["target_speeds"] = [
+            float(speed) for speed in range(0, 33)
+        ]
     if render_mode == "rgb_array":
         config["offscreen_rendering"] = True
         config["screen_width"] = 1280
@@ -560,6 +678,7 @@ def make_env(
         else 0.0,
         safety_shield=safety_shield,
         necessary_lane_changes_only=necessary_lane_changes_only,
+        smooth_following=smooth_following,
     )
     if observation_mode == "lane_safety":
         return LaneSafetyObservationWrapper(wrapped)
