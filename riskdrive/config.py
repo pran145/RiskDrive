@@ -255,6 +255,13 @@ FLOW_HAZARD_VARIANTS: tuple[str, ...] = (
     "hazard_solid_emergency",
 )
 
+STATIC_FLOW_HAZARD_VARIANTS: tuple[str, ...] = (
+    "hazard_broken_avoidance",
+    "hazard_broken_avoidance",
+    "hazard_solid_stop",
+    "hazard_solid_stop",
+)
+
 
 def _hazard_flow_scenario(
     flow_name: str,
@@ -281,6 +288,36 @@ def _hazard_flow_scenario(
     )
 
 
+def _mixed_hazard_scenario(
+    name: str,
+    *,
+    variants: tuple[str, ...],
+    description: str,
+) -> TrafficScenario:
+    return TrafficScenario(
+        name=name,
+        vehicles_count=14,
+        vehicles_density=0.65,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(22.0, 28.0),
+        variants=variants,
+        flow_variants=(
+            "flow_easy",
+            "flow_light",
+            "flow_moderate",
+            "flow_challenge",
+        ),
+        dynamic_hazard=True,
+        hazard_warmup_seconds=(8.0, 12.0),
+        hazard_recovery_seconds=5.0,
+        hazard_sensor_range_m=300.0,
+        other_vehicles_type=(
+            "riskdrive.road_environment.HazardAwareIDMVehicle"
+        ),
+        description=description,
+    )
+
+
 TRAFFIC_SCENARIOS.update(
     {
         "hazard_flow_easy": _hazard_flow_scenario(
@@ -299,29 +336,20 @@ TRAFFIC_SCENARIOS.update(
             "flow_challenge",
             warmup_seconds=(7.0, 11.0),
         ),
-        "hazard_mixed": TrafficScenario(
-            name="hazard_mixed",
-            vehicles_count=14,
-            vehicles_density=0.65,
-            initial_lane_id=1,
-            traffic_speed_range_mps=(22.0, 28.0),
+        "hazard_mixed_sudden_backup": _mixed_hazard_scenario(
+            "hazard_mixed_sudden_backup",
             variants=FLOW_HAZARD_VARIANTS,
-            flow_variants=(
-                "flow_easy",
-                "flow_light",
-                "flow_moderate",
-                "flow_challenge",
-            ),
-            dynamic_hazard=True,
-            hazard_warmup_seconds=(8.0, 12.0),
-            hazard_recovery_seconds=5.0,
-            hazard_sensor_range_m=300.0,
-            other_vehicles_type=(
-                "riskdrive.road_environment.HazardAwareIDMVehicle"
-            ),
             description=(
-                "A seeded composite that samples both a flow difficulty and a "
-                "natural-road hazard after a normal-flow warmup."
+                "Hidden backup of the mixed scenario that includes a rare "
+                "mid-episode sudden-rockfall event."
+            ),
+        ),
+        "hazard_mixed": _mixed_hazard_scenario(
+            "hazard_mixed",
+            variants=STATIC_FLOW_HAZARD_VARIANTS,
+            description=(
+                "Natural mixed flow with a rockfall or landslide present from "
+                "reset; no obstacle materializes mid-episode."
             ),
         ),
     }

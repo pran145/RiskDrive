@@ -65,6 +65,7 @@ def test_dashboard_hides_individual_hazard_scenarios_without_deleting_them() -> 
         "hazard_flow_light",
         "hazard_flow_moderate",
         "hazard_flow_challenge",
+        "hazard_mixed_sudden_backup",
     }
     assert hidden.isdisjoint(DASHBOARD_SCENARIOS)
     assert hidden.issubset(TRAFFIC_SCENARIOS)
@@ -114,7 +115,6 @@ def test_mixed_hazard_is_additive_and_keeps_original_scenarios_unchanged() -> No
         "hazard_broken_avoidance",
         "hazard_solid_stop",
         "hazard_solid_stop",
-        "hazard_solid_emergency",
     )
     assert mixed.flow_variants == (
         "flow_easy",
@@ -123,6 +123,12 @@ def test_mixed_hazard_is_additive_and_keeps_original_scenarios_unchanged() -> No
         "flow_challenge",
     )
     assert mixed.dynamic_hazard is True
+    backup = TRAFFIC_SCENARIOS["hazard_mixed_sudden_backup"]
+    assert backup.variants == (
+        *mixed.variants,
+        "hazard_solid_emergency",
+    )
+    assert "hazard_mixed_sudden_backup" not in DASHBOARD_SCENARIOS
     assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].variants == ()
     assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].road_profile == "all_broken"
     assert TRAFFIC_SCENARIOS["hazard_solid_stop"].road_profile == "all_solid"
@@ -150,7 +156,7 @@ def test_hazard_flow_levels_inherit_existing_flow_without_mutating_it(
     assert combined.vehicles_count == flow.vehicles_count
     assert combined.vehicles_density == flow.vehicles_density
     assert combined.traffic_speed_range_mps == flow.traffic_speed_range_mps
-    assert combined.variants == TRAFFIC_SCENARIOS["hazard_mixed"].variants
+    assert "hazard_solid_emergency" in combined.variants
     assert combined.dynamic_hazard is True
     assert flow.dynamic_hazard is False
 
@@ -168,11 +174,6 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             "landslide_flow_distant",
             "distant",
         ),
-        "hazard_solid_emergency": (
-            "all_solid",
-            "rockfall_solid_emergency",
-            "sudden",
-        ),
     }
     selected_by_seed: dict[int, tuple[str, str, float | None]] = {}
     distant_positions: set[float] = set()
@@ -185,26 +186,18 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             activation_time = info["hazard_event"]["activation_time_s"]
             selected_by_seed[seed] = (selected, flow, activation_time)
             assert env.highway.config["road_profile"] == expected_profiles[selected][0]
-            if expected_profiles[selected][2] == "distant":
-                assert env.highway.pending_hazard_profile is None
-                assert env.highway.config["hazard_profile"] == (
-                    expected_profiles[selected][1]
-                )
-                assert env.highway.hazard_field.active is True
-                assert activation_time is None
-                distant_positions.add(
-                    round(info["hazard_event"]["initial_distance_m"], 3)
-                )
-                distant_lane_layouts.add(
-                    tuple(info["hazard_event"]["blocked_lanes"])
-                )
-            else:
-                assert env.highway.pending_hazard_profile == (
-                    expected_profiles[selected][1]
-                )
-                assert env.highway.config["hazard_profile"] == "none"
-                assert env.highway.hazard_field.active is False
-                assert 8.0 <= activation_time <= 12.0
+            assert env.highway.pending_hazard_profile is None
+            assert env.highway.config["hazard_profile"] == (
+                expected_profiles[selected][1]
+            )
+            assert env.highway.hazard_field.active is True
+            assert activation_time is None
+            distant_positions.add(
+                round(info["hazard_event"]["initial_distance_m"], 3)
+            )
+            distant_lane_layouts.add(
+                tuple(info["hazard_event"]["blocked_lanes"])
+            )
             assert info["hazard_event"]["phase"] == "normal_flow"
             assert info["hazard_event"]["corridor_vehicles_removed"] == 0
             assert info["hazard_context"]["detected"] is False
@@ -228,6 +221,25 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
                 info["flow_variant"],
                 info["hazard_event"]["activation_time_s"],
             ) == expected
+    finally:
+        env.close()
+
+
+def test_hidden_backup_retains_the_previous_sudden_rockfall_variant() -> None:
+    env = make_env("hazard_mixed_sudden_backup")
+    try:
+        for seed in range(50):
+            _observation, info = env.reset(seed=seed)
+            if info["scenario_variant"] == "hazard_solid_emergency":
+                break
+        else:
+            raise AssertionError("Backup never sampled its sudden variant.")
+
+        assert env.highway.pending_hazard_profile == (
+            "rockfall_solid_emergency"
+        )
+        assert info["hazard_event"]["activation_time_s"] is not None
+        assert env.highway.hazard_field.active is False
     finally:
         env.close()
 
