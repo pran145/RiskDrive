@@ -270,7 +270,10 @@ def _hazard_flow_scenario(
         dynamic_hazard=True,
         hazard_warmup_seconds=warmup_seconds,
         hazard_recovery_seconds=5.0,
-        hazard_sensor_range_m=350.0,
+        hazard_sensor_range_m=300.0,
+        other_vehicles_type=(
+            "riskdrive.road_environment.HazardAwareIDMVehicle"
+        ),
         description=(
             f"{flow.description} A seeded distant hazard enters the sensor "
             "envelope during flow, or a rare sudden rockfall appears later."
@@ -312,7 +315,10 @@ TRAFFIC_SCENARIOS.update(
             dynamic_hazard=True,
             hazard_warmup_seconds=(8.0, 12.0),
             hazard_recovery_seconds=5.0,
-            hazard_sensor_range_m=350.0,
+            hazard_sensor_range_m=300.0,
+            other_vehicles_type=(
+                "riskdrive.road_environment.HazardAwareIDMVehicle"
+            ),
             description=(
                 "A seeded composite that samples both a flow difficulty and a "
                 "natural-road hazard after a normal-flow warmup."
@@ -480,7 +486,9 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
                 ].traffic_speed_range_mps,
                 "other_vehicles_type": TRAFFIC_SCENARIOS[
                     flow_name
-                ].other_vehicles_type,
+                ].other_vehicles_type
+                if not scenario.dynamic_hazard
+                else "riskdrive.road_environment.HazardAwareIDMVehicle",
             }
             for flow_name in scenario.flow_variants
         )

@@ -231,9 +231,15 @@ requests, a safe stop, or a verified emergency escape.
 The additive `hazard_flow_easy`, `hazard_flow_light`,
 `hazard_flow_moderate`, and `hazard_flow_challenge` scenarios preserve their
 matching flow level. Distant rockfall and landslide hazards exist from reset,
-enter a 350 m sensor envelope with distance-dependent confidence, and leave room
-for a signaled early merge or comfortable stop. A smaller share of episodes
-retain a genuinely sudden rockfall for emergency-response testing.
+use seeded random longitudinal positions and blocked lanes, enter a 300 m ego
+sensor envelope with distance-dependent confidence, and leave room for a
+signaled early merge or comfortable stop. Hazard-aware surrounding IDM traffic
+can perceive a partial blockage from farther away and merge into an available
+lane rather than disappearing. Its lateral `y`/`vy` trajectory remains in the
+standard kinematics observation, allowing the learned ego policy to treat
+upstream diversions as an indirect hazard cue before direct detection. A smaller
+share of episodes retain a genuinely sudden rockfall for emergency-response
+testing; spawning waits for a clear footprint instead of removing traffic.
 `hazard_mixed` samples both the flow difficulty and hazard type. A five-second
 recovery phase follows successful avoidance, so the replay does not end
 immediately. Telemetry reports the selected `flow_variant`, `scenario_variant`,

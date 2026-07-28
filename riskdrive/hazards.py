@@ -24,6 +24,8 @@ class HazardSpawn:
     kind: HazardKind
     distance_ahead_m: float
     blocked_lanes: tuple[int, ...]
+    distance_range_m: tuple[float, float] | None = None
+    blocked_lane_options: tuple[tuple[int, ...], ...] = ()
     length_m: float = 6.0
     width_m: float = 3.0
     dynamic: bool = False
@@ -32,8 +34,18 @@ class HazardSpawn:
     def __post_init__(self) -> None:
         if self.distance_ahead_m <= 0:
             raise ValueError("Hazards must spawn ahead of the ego vehicle.")
+        if (
+            self.distance_range_m is not None
+            and (
+                self.distance_range_m[0] <= 0
+                or self.distance_range_m[1] < self.distance_range_m[0]
+            )
+        ):
+            raise ValueError("Hazard distance range must be positive and ordered.")
         if not self.blocked_lanes:
             raise ValueError("A hazard must block at least one lane.")
+        if any(not lanes for lanes in self.blocked_lane_options):
+            raise ValueError("Every blocked-lane option must contain a lane.")
         if self.length_m <= 0 or self.width_m <= 0:
             raise ValueError("Hazard dimensions must be positive.")
         if not 0.0 <= self.confidence <= 1.0:
@@ -133,12 +145,21 @@ class HazardField:
         *,
         ego_x_m: float,
         lane_count: int,
+        np_random: Any | None = None,
     ) -> HazardField:
         hazards: list[RoadHazard] = []
         for spawn in profile.spawns:
+            blocked_lanes = spawn.blocked_lanes
+            if spawn.blocked_lane_options:
+                option_index = (
+                    int(np_random.integers(len(spawn.blocked_lane_options)))
+                    if np_random is not None
+                    else 0
+                )
+                blocked_lanes = spawn.blocked_lane_options[option_index]
             invalid_lanes = [
                 lane
-                for lane in spawn.blocked_lanes
+                for lane in blocked_lanes
                 if lane < 0 or lane >= lane_count
             ]
             if invalid_lanes:
@@ -146,14 +167,22 @@ class HazardField:
                     f"Hazard {spawn.identifier!r} blocks invalid lanes "
                     f"{invalid_lanes} for a {lane_count}-lane road."
                 )
-            center_m = ego_x_m + spawn.distance_ahead_m
+            distance_ahead_m = spawn.distance_ahead_m
+            if spawn.distance_range_m is not None:
+                minimum, maximum = spawn.distance_range_m
+                distance_ahead_m = (
+                    float(np_random.uniform(minimum, maximum))
+                    if np_random is not None
+                    else (minimum + maximum) / 2.0
+                )
+            center_m = ego_x_m + distance_ahead_m
             hazards.append(
                 RoadHazard(
                     identifier=spawn.identifier,
                     kind=spawn.kind,
                     start_m=center_m - spawn.length_m / 2.0,
                     end_m=center_m + spawn.length_m / 2.0,
-                    blocked_lanes=spawn.blocked_lanes,
+                    blocked_lanes=blocked_lanes,
                     width_m=spawn.width_m,
                     dynamic=spawn.dynamic,
                     confidence=spawn.confidence,
@@ -329,8 +358,16 @@ HAZARD_PROFILES: dict[str, HazardProfile] = {
             HazardSpawn(
                 identifier="distant-flow-rockfall",
                 kind=HazardKind.ROCKFALL,
-                distance_ahead_m=520.0,
+                distance_ahead_m=550.0,
                 blocked_lanes=(1,),
+                distance_range_m=(450.0, 650.0),
+                blocked_lane_options=(
+                    (0,),
+                    (1,),
+                    (2,),
+                    (0, 1),
+                    (1, 2),
+                ),
             ),
         ),
     ),
@@ -340,8 +377,9 @@ HAZARD_PROFILES: dict[str, HazardProfile] = {
             HazardSpawn(
                 identifier="distant-flow-landslide",
                 kind=HazardKind.LANDSLIDE,
-                distance_ahead_m=480.0,
+                distance_ahead_m=510.0,
                 blocked_lanes=(0, 1, 2),
+                distance_range_m=(420.0, 600.0),
                 length_m=12.0,
                 width_m=3.5,
             ),

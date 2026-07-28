@@ -115,6 +115,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self._last_control_x = 0.0
         self._last_safety_action = SafetyAction.NONE
         self._hazard_stop_recorded = False
+        self._hazard_diversion_vehicle_ids: set[int] = set()
         self._roadside_origin_x: float | None = None
         self._roadside_center_y: float | None = None
         self._roadside_anchor: _RoadsideCameraAnchor | None = None
@@ -672,6 +673,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.lane_change = LaneChangeController()
         self._last_safety_action = SafetyAction.NONE
         self._hazard_stop_recorded = False
+        self._hazard_diversion_vehicle_ids = set()
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane = None
         self._roadside_origin_x = None
@@ -878,6 +880,29 @@ class RiskDriveWrapper(gym.Wrapper):
             and control_info["lane_change_event"] == LaneChangeEvent.READY.value
         )
         metrics.hazard_exposure_steps += int(hazard.detected)
+        diverting_traffic = [
+            vehicle
+            for vehicle in self.highway.road.vehicles
+            if vehicle is not self.highway.vehicle
+            and bool(
+                getattr(vehicle, "riskdrive_hazard_diversion", False)
+            )
+        ]
+        self._hazard_diversion_vehicle_ids.update(
+            id(vehicle) for vehicle in diverting_traffic
+        )
+        metrics.traffic_hazard_diversions = len(
+            self._hazard_diversion_vehicle_ids
+        )
+        if (
+            metrics.hazard_first_traffic_cue_distance_m is None
+            and diverting_traffic
+            and self.highway.hazard_field.hazards
+        ):
+            metrics.hazard_first_traffic_cue_distance_m = min(
+                hazard_object.start_m - current.x
+                for hazard_object in self.highway.hazard_field.hazards
+            )
         visible_hazard_distances = [
             distance
             for distance in hazard.lane_distances_m
@@ -987,6 +1012,16 @@ class RiskDriveWrapper(gym.Wrapper):
                     and metrics.hazard_objective_completed
                 )
                 episode_metrics["hazard_phase"] = self.highway.hazard_phase
+                event_context = self.highway.dynamic_hazard_context()
+                episode_metrics["hazard_initial_distance_m"] = (
+                    event_context["initial_distance_m"]
+                )
+                episode_metrics["hazard_blocked_lanes"] = (
+                    event_context["blocked_lanes"]
+                )
+                episode_metrics["hazard_spawn_delays"] = (
+                    event_context["spawn_delays"]
+                )
             if active_variant is not None:
                 episode_metrics["scenario_variant"] = active_variant
             if active_flow_variant is not None:

@@ -10,6 +10,7 @@ from highway_env.envs.highway_env import HighwayEnvFast
 from highway_env.road.lane import LineType, StraightLane
 from highway_env.road.road import Road, RoadNetwork
 from highway_env.utils import near_split
+from highway_env.vehicle.behavior import IDMVehicle
 from highway_env.vehicle.kinematics import Vehicle
 from highway_env.vehicle.objects import Obstacle
 
@@ -101,6 +102,105 @@ class HazardObstacle(Obstacle):
         self.WIDTH = hazard.width_m
         self.riskdrive_hazard = hazard
         super().__init__(road, position, heading, speed=0.0)
+
+
+class HazardAwareIDMVehicle(IDMVehicle):
+    """IDM traffic that diverts around visible lane-blocking road hazards."""
+
+    HAZARD_PERCEPTION_DISTANCE_M = 360.0
+    HAZARD_FRONT_GAP_M = 24.0
+    HAZARD_REAR_GAP_M = 16.0
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self.riskdrive_hazard_diversion = False
+
+    def _visible_blocking_hazard(self) -> RoadHazard | None:
+        lane = int(self.lane_index[2])
+        x_m = float(self.position[0])
+        candidates: list[RoadHazard] = []
+        for obstacle in self.road.objects:
+            hazard = getattr(obstacle, "riskdrive_hazard", None)
+            if (
+                isinstance(hazard, RoadHazard)
+                and hazard.blocks_lane(lane)
+                and 0.0 <= hazard.start_m - x_m
+                <= self.HAZARD_PERCEPTION_DISTANCE_M
+            ):
+                candidates.append(hazard)
+        if not candidates:
+            return None
+        return min(candidates, key=lambda hazard: hazard.start_m - x_m)
+
+    def _target_lane_is_safe(
+        self,
+        target_lane_index: tuple[str, str, int],
+    ) -> bool:
+        front, rear = self.road.neighbour_vehicles(self, target_lane_index)
+        front_gap = (
+            float(front.position[0] - self.position[0])
+            if front is not None
+            else float("inf")
+        )
+        rear_gap = (
+            float(self.position[0] - rear.position[0])
+            if rear is not None
+            else float("inf")
+        )
+        return (
+            front_gap >= self.HAZARD_FRONT_GAP_M
+            and rear_gap >= self.HAZARD_REAR_GAP_M
+        )
+
+    def _hazard_diversion_target(
+        self,
+        hazard: RoadHazard,
+    ) -> tuple[str, str, int] | None:
+        lane_index = self.lane_index
+        lane_id = int(lane_index[2])
+        lane_count = len(self.road.network.graph[lane_index[0]][lane_index[1]])
+        candidates: list[tuple[float, tuple[str, str, int]]] = []
+        for target_lane in (lane_id - 1, lane_id + 1):
+            if (
+                target_lane < 0
+                or target_lane >= lane_count
+                or hazard.blocks_lane(target_lane)
+            ):
+                continue
+            target_index = (lane_index[0], lane_index[1], target_lane)
+            if not self._target_lane_is_safe(target_index):
+                continue
+            front, _rear = self.road.neighbour_vehicles(self, target_index)
+            front_gap = (
+                float(front.position[0] - self.position[0])
+                if front is not None
+                else float("inf")
+            )
+            candidates.append((front_gap, target_index))
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: item[0])[1]
+
+    def act(self, action: dict | str | None = None) -> None:
+        del action
+        hazard = self._visible_blocking_hazard()
+        target = (
+            self._hazard_diversion_target(hazard)
+            if hazard is not None
+            else None
+        )
+        if target is None:
+            super().act()
+            return
+
+        self.target_lane_index = target
+        self.riskdrive_hazard_diversion = True
+        lane_change_enabled = self.enable_lane_change
+        self.enable_lane_change = False
+        try:
+            super().act()
+        finally:
+            self.enable_lane_change = lane_change_enabled
 
 
 def _visual_line_type(marking: BoundaryType) -> int:
@@ -202,32 +302,33 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             else "static"
         )
         self.hazard_corridor_vehicles_removed = 0
+        self.hazard_spawn_delays = 0
+        self.hazard_initial_distance_m: float | None = None
+        self.hazard_blocked_lanes: list[int] = []
         super()._reset()
 
-    def _remove_vehicles_from_hazard_corridor(
+    def _hazard_spawn_is_clear(
         self,
         field: HazardField,
-    ) -> int:
-        """Reserve a deterministic response corridor around a spawned hazard."""
+        clearance_m: float = 15.0,
+    ) -> bool:
+        """Avoid materializing a sudden obstacle on top of an existing car."""
 
-        if not field.hazards:
-            return 0
         ego = self.vehicle
-        ego_x = float(ego.position[0])
-        corridor_end = max(hazard.end_m for hazard in field.hazards) + 25.0
-        kept = []
-        removed = 0
         for vehicle in self.road.vehicles:
             if vehicle is ego:
-                kept.append(vehicle)
                 continue
+            lane_id = int(vehicle.lane_index[2])
             vehicle_x = float(vehicle.position[0])
-            if ego_x - 30.0 <= vehicle_x <= corridor_end:
-                removed += 1
-            else:
-                kept.append(vehicle)
-        self.road.vehicles = kept
-        return removed
+            if any(
+                hazard.blocks_lane(lane_id)
+                and hazard.start_m - clearance_m
+                <= vehicle_x
+                <= hazard.end_m + clearance_m
+                for hazard in field.hazards
+            ):
+                return False
+        return True
 
     def activate_pending_hazard(self, elapsed_seconds: float) -> bool:
         """Spawn the selected hazard after normal flow and reserve response space."""
@@ -246,11 +347,13 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             profile,
             ego_x_m=float(self.vehicle.position[0]),
             lane_count=int(self.config["lanes_count"]),
+            np_random=self.np_random,
         )
-        self.hazard_corridor_vehicles_removed = (
-            self._remove_vehicles_from_hazard_corridor(field)
-        )
+        if not self._hazard_spawn_is_clear(field):
+            self.hazard_spawn_delays += 1
+            return False
         self.hazard_field = field
+        self._record_hazard_layout(field)
         self._create_hazard_obstacles(field)
         self.config["hazard_profile"] = self.pending_hazard_profile
         self.hazard_activated_at_s = elapsed_seconds
@@ -262,7 +365,10 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.hazard_phase = "planning"
 
     def mark_hazard_resolved(self, elapsed_seconds: float) -> None:
-        if self.dynamic_hazard_enabled and self.hazard_phase == "hazard_active":
+        if (
+            self.dynamic_hazard_enabled
+            and self.hazard_phase in {"planning", "hazard_active"}
+        ):
             self.hazard_resolved_at_s = elapsed_seconds
             self.hazard_phase = "recovery"
 
@@ -272,7 +378,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         recovery_seconds = float(self.config.get("hazard_recovery_seconds", 0.0))
         return elapsed_seconds - self.hazard_resolved_at_s >= recovery_seconds
 
-    def dynamic_hazard_context(self) -> dict[str, str | float | int | None]:
+    def dynamic_hazard_context(self) -> dict[str, object]:
         """Return state-machine telemetry for dashboards and evaluation."""
 
         return {
@@ -283,7 +389,29 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             "activated_at_s": self.hazard_activated_at_s,
             "resolved_at_s": self.hazard_resolved_at_s,
             "corridor_vehicles_removed": self.hazard_corridor_vehicles_removed,
+            "spawn_delays": self.hazard_spawn_delays,
+            "initial_distance_m": (
+                self.hazard_initial_distance_m
+                if self.hazard_initial_distance_m is not None
+                else None
+            ),
+            "blocked_lanes": self.hazard_blocked_lanes,
         }
+
+    def _record_hazard_layout(self, field: HazardField) -> None:
+        if not field.hazards:
+            return
+        ego_x = float(self.vehicle.position[0])
+        self.hazard_initial_distance_m = min(
+            hazard.start_m - ego_x for hazard in field.hazards
+        )
+        self.hazard_blocked_lanes = sorted(
+            {
+                lane
+                for hazard in field.hazards
+                for lane in hazard.blocked_lanes
+            }
+        )
 
     @property
     def road_profile(self) -> RoadProfile:
@@ -349,6 +477,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         )
 
         self.controlled_vehicles = []
+        hazard_created_before_traffic = False
         for others in other_per_controlled:
             vehicle = Vehicle.create_random(
                 self.road,
@@ -367,15 +496,41 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.controlled_vehicles.append(vehicle)
             self.road.vehicles.append(vehicle)
 
+            if self.dynamic_hazard_enabled and self.pending_hazard_profile is None:
+                self._create_hazards()
+                hazard_created_before_traffic = True
+
             for _ in range(others):
-                other = other_vehicles_type.create_random(
-                    self.road,
-                    spacing=1 / self.config["vehicles_density"],
-                )
+                for _attempt in range(25):
+                    other = other_vehicles_type.create_random(
+                        self.road,
+                        spacing=1 / self.config["vehicles_density"],
+                    )
+                    if not self._vehicle_overlaps_hazard(other):
+                        break
+                if self._vehicle_overlaps_hazard(other):
+                    continue
                 other.randomize_behavior()
                 self.road.vehicles.append(other)
 
-        self._create_hazards()
+        if not hazard_created_before_traffic:
+            self._create_hazards()
+
+    def _vehicle_overlaps_hazard(
+        self,
+        vehicle: Vehicle,
+        clearance_m: float = 20.0,
+    ) -> bool:
+        field = getattr(self, "hazard_field", HazardField())
+        lane_id = int(vehicle.lane_index[2])
+        vehicle_x = float(vehicle.position[0])
+        return any(
+            hazard.blocks_lane(lane_id)
+            and hazard.start_m - clearance_m
+            <= vehicle_x
+            <= hazard.end_m + clearance_m
+            for hazard in field.hazards
+        )
 
     def _lane_index_at(self, x_m: float, lane_id: int) -> tuple[str, str, int]:
         segment = self.road_profile.segment_at(x_m)
@@ -391,7 +546,9 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.hazard_profile,
             ego_x_m=ego_x,
             lane_count=lane_count,
+            np_random=self.np_random,
         )
+        self._record_hazard_layout(self.hazard_field)
         self._create_hazard_obstacles(self.hazard_field)
 
     def _create_hazard_obstacles(self, field: HazardField) -> None:

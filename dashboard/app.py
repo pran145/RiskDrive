@@ -410,9 +410,27 @@ if run:
                 "Hazard phase",
                 metrics["hazard_phase"].replace("_", " ").title(),
             )
+        initial_distance = metrics.get("hazard_initial_distance_m")
+        if initial_distance is not None:
+            st.metric("Random hazard placement", f"{initial_distance:.0f} m")
+        blocked_lanes = metrics.get("hazard_blocked_lanes")
+        if blocked_lanes:
+            st.metric(
+                "Blocked lanes",
+                ", ".join(str(lane) for lane in blocked_lanes),
+            )
         detection_distance = metrics.get("hazard_first_detected_distance_m")
         if detection_distance is not None:
             st.metric("First detection", f"{detection_distance:.0f} m")
+        traffic_cue_distance = metrics.get(
+            "hazard_first_traffic_cue_distance_m"
+        )
+        if traffic_cue_distance is not None:
+            st.metric("Traffic trajectory cue", f"{traffic_cue_distance:.0f} m")
+        st.metric(
+            "Traffic hazard diversions",
+            metrics.get("traffic_hazard_diversions", 0),
+        )
         response_distance = metrics.get("hazard_first_response_distance_m")
         if response_distance is not None:
             st.metric("First planned response", f"{response_distance:.0f} m")

@@ -175,6 +175,8 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
         ),
     }
     selected_by_seed: dict[int, tuple[str, str, float | None]] = {}
+    distant_positions: set[float] = set()
+    distant_lane_layouts: set[tuple[int, ...]] = set()
     try:
         for seed in range(30):
             _observation, info = env.reset(seed=seed)
@@ -190,6 +192,12 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
                 )
                 assert env.highway.hazard_field.active is True
                 assert activation_time is None
+                distant_positions.add(
+                    round(info["hazard_event"]["initial_distance_m"], 3)
+                )
+                distant_lane_layouts.add(
+                    tuple(info["hazard_event"]["blocked_lanes"])
+                )
             else:
                 assert env.highway.pending_hazard_profile == (
                     expected_profiles[selected][1]
@@ -198,6 +206,7 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
                 assert env.highway.hazard_field.active is False
                 assert 8.0 <= activation_time <= 12.0
             assert info["hazard_event"]["phase"] == "normal_flow"
+            assert info["hazard_event"]["corridor_vehicles_removed"] == 0
             assert info["hazard_context"]["detected"] is False
 
         assert {value[0] for value in selected_by_seed.values()} == set(
@@ -209,6 +218,8 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             "flow_moderate",
             "flow_challenge",
         }
+        assert len(distant_positions) >= 10
+        assert len(distant_lane_layouts) >= 3
 
         for seed, expected in selected_by_seed.items():
             _observation, info = env.reset(seed=seed)
@@ -226,17 +237,20 @@ def test_distant_flow_hazard_enters_sensor_range_and_triggers_early_plan() -> No
     try:
         for seed in range(30):
             _observation, info = env.reset(seed=seed)
-            if info["scenario_variant"] == "hazard_broken_avoidance":
+            if (
+                info["scenario_variant"] == "hazard_broken_avoidance"
+                and env.highway.hazard_field.hazards[0].blocks_lane(1)
+            ):
                 break
         else:
             raise AssertionError("No distant broken-line variant sampled.")
 
         hazard = env.highway.hazard_field.hazards[0]
-        env.highway.vehicle.position[0] = hazard.start_m - 300.0
+        env.highway.vehicle.position[0] = hazard.start_m - 280.0
         snapshot = env._hazard_snapshot()
         assert snapshot.detected is True
         assert 0.25 < snapshot.confidence < 1.0
-        assert snapshot.current_lane_distance_m == pytest.approx(300.0)
+        assert snapshot.current_lane_distance_m == pytest.approx(280.0)
 
         policy = HazardAwareRuleBasedPolicy()
         action = policy.action(None, env)
@@ -258,6 +272,7 @@ def test_sudden_hazard_waits_for_warmup_and_has_recovery_phase() -> None:
         else:
             raise AssertionError("No sudden emergency variant sampled.")
         activation_time = info["hazard_event"]["activation_time_s"]
+        vehicle_count = len(env.highway.road.vehicles)
 
         assert activation_time >= 10.0
         assert info["hazard_event"]["phase"] == "normal_flow"
@@ -265,6 +280,8 @@ def test_sudden_hazard_waits_for_warmup_and_has_recovery_phase() -> None:
         assert env.highway.hazard_field.active is False
         assert env.highway.activate_pending_hazard(activation_time) is True
         assert env.highway.hazard_field.active is True
+        assert len(env.highway.road.vehicles) == vehicle_count
+        assert env.highway.hazard_corridor_vehicles_removed == 0
 
         env.highway.mark_hazard_resolved(activation_time + 2.0)
         assert env.highway.hazard_phase == "recovery"
@@ -280,7 +297,7 @@ def test_sudden_hazard_waits_for_warmup_and_has_recovery_phase() -> None:
         env.close()
 
 
-def test_hazard_aware_baseline_responds_well_before_distant_rockfall() -> None:
+def test_other_traffic_diverts_before_ego_directly_detects_rockfall() -> None:
     result, _frames = run_episode(
         HazardAwareRuleBasedPolicy(),
         scenario="hazard_mixed",
@@ -291,9 +308,11 @@ def test_hazard_aware_baseline_responds_well_before_distant_rockfall() -> None:
     )
 
     assert result.metrics["scenario_variant"] == "hazard_broken_avoidance"
-    assert result.metrics["hazard_first_detected_distance_m"] >= 340.0
-    assert result.metrics["hazard_first_response_distance_m"] >= 300.0
-    assert result.metrics["lane_changes"] == 1
+    assert result.metrics["hazard_first_detected_distance_m"] >= 290.0
+    assert result.metrics["hazard_first_traffic_cue_distance_m"] > (
+        result.metrics["hazard_first_detected_distance_m"]
+    )
+    assert result.metrics["traffic_hazard_diversions"] >= 1
     assert result.metrics["collision"] is False
     assert result.metrics["success"] is True
 
