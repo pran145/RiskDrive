@@ -228,6 +228,11 @@ The promotion gates are 85%, 90%, and 95%. The dashboard exposes all three
 hazard collisions and the stage-specific behavior: disciplined ordinary
 requests, a safe stop, or a verified emergency escape.
 
+`hazard_mixed` is an additional composite scenario. Each seeded episode selects
+one of the three existing hazard situations without changing their definitions,
+then reports the selection as `scenario_variant` in reset, step, and final
+episode telemetry.
+
 ## Evaluate a learned model
 
 ```bash

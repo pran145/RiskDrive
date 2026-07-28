@@ -125,10 +125,23 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             {
                 "road_profile": "mixed_markings",
                 "hazard_profile": "none",
+                "scenario_variants": (),
                 "speed_limit": 30.0,
             }
         )
         return config
+
+    def _reset(self) -> None:
+        """Select one reproducible composite variant before building the road."""
+
+        variants = tuple(self.config.get("scenario_variants", ()))
+        self.active_scenario_variant: str | None = None
+        if variants:
+            selected = variants[int(self.np_random.integers(len(variants)))]
+            self.config["road_profile"] = selected["road_profile"]
+            self.config["hazard_profile"] = selected["hazard_profile"]
+            self.active_scenario_variant = str(selected["name"])
+        super()._reset()
 
     @property
     def road_profile(self) -> RoadProfile:

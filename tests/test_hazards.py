@@ -5,6 +5,7 @@ import pytest
 from riskdrive.config import (
     HAZARD_CURRICULUM_LEVELS,
     HAZARD_PROMOTION_THRESHOLDS,
+    TRAFFIC_SCENARIOS,
 )
 from riskdrive.environment import make_env
 from riskdrive.hazards import HAZARD_PROFILES, HazardField, HazardKind
@@ -59,6 +60,99 @@ def test_hazard_profile_resolves_relative_to_ego() -> None:
     assert hazard.blocked_lanes == (1,)
     assert field.nearest_distance(x_m=100.0, lane=0) == float("inf")
     assert field.nearest_distance(x_m=100.0, lane=1) == pytest.approx(187.0)
+
+
+def test_mixed_hazard_is_additive_and_keeps_original_scenarios_unchanged() -> None:
+    mixed = TRAFFIC_SCENARIOS["hazard_mixed"]
+
+    assert mixed.variants == (
+        "hazard_broken_avoidance",
+        "hazard_solid_stop",
+        "hazard_solid_emergency",
+    )
+    assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].variants == ()
+    assert TRAFFIC_SCENARIOS["hazard_broken_avoidance"].road_profile == "all_broken"
+    assert TRAFFIC_SCENARIOS["hazard_solid_stop"].road_profile == "all_solid"
+    assert TRAFFIC_SCENARIOS["hazard_solid_emergency"].road_profile == "all_solid"
+
+
+def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
+    env = make_env("hazard_mixed")
+    expected_profiles = {
+        "hazard_broken_avoidance": (
+            "all_broken",
+            "rockfall_broken_avoidance",
+        ),
+        "hazard_solid_stop": ("all_solid", "landslide_solid_stop"),
+        "hazard_solid_emergency": (
+            "all_solid",
+            "rockfall_solid_emergency",
+        ),
+    }
+    selected_by_seed: dict[int, str] = {}
+    try:
+        for seed in range(30):
+            _observation, info = env.reset(seed=seed)
+            selected = info["scenario_variant"]
+            selected_by_seed[seed] = selected
+            assert (
+                env.highway.config["road_profile"],
+                env.highway.config["hazard_profile"],
+            ) == expected_profiles[selected]
+
+        assert set(selected_by_seed.values()) == set(expected_profiles)
+
+        for seed, expected in selected_by_seed.items():
+            _observation, info = env.reset(seed=seed)
+            assert info["scenario_variant"] == expected
+    finally:
+        env.close()
+
+
+def test_mixed_hazard_runs_the_selected_situation_rules() -> None:
+    env = make_env("hazard_mixed")
+    checked: set[str] = set()
+    try:
+        for seed in range(30):
+            _observation, info = env.reset(seed=seed)
+            selected = info["scenario_variant"]
+            if selected in checked:
+                continue
+            actions = env._action_indexes()
+
+            if selected == "hazard_broken_avoidance":
+                assert env._boundary(-1).marking is BoundaryType.BROKEN_WHITE
+                action = actions["LANE_LEFT"]
+                expected_action = "none"
+            elif selected == "hazard_solid_stop":
+                assert env._boundary(-1).marking is BoundaryType.SOLID_WHITE
+                action = actions["IDLE"]
+                expected_action = "emergency_brake"
+            else:
+                assert selected == "hazard_solid_emergency"
+                assert env._boundary(-1).marking is BoundaryType.SOLID_WHITE
+                action = actions["IDLE"]
+                expected_action = {
+                    "emergency_steer_left",
+                    "emergency_steer_right",
+                }
+
+            _observation, _reward, _terminated, _truncated, info = env.step(action)
+            safety_action = info["control"]["safety"]["action"]
+            if isinstance(expected_action, set):
+                assert safety_action in expected_action
+            else:
+                assert safety_action == expected_action
+            assert info["scenario_variant"] == selected
+            checked.add(selected)
+
+        assert checked == {
+            "hazard_broken_avoidance",
+            "hazard_solid_stop",
+            "hazard_solid_emergency",
+        }
+    finally:
+        env.close()
 
 
 def test_distant_rockfall_allows_signaled_broken_line_avoidance() -> None:

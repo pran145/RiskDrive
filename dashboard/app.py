@@ -390,6 +390,11 @@ if run:
             unsafe_allow_html=True,
         )
         st.metric("Average speed", f'{metrics["average_speed_mps"]:.1f} m/s')
+        if "scenario_variant" in metrics:
+            st.metric(
+                "Selected situation",
+                metrics["scenario_variant"].replace("_", " ").title(),
+            )
         st.metric("Near-collisions", metrics["near_collisions"])
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])

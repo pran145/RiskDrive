@@ -105,6 +105,7 @@ class TrafficScenario:
     traffic_speed_range_mps: tuple[float, float] | None = None
     road_profile: str = "mixed_markings"
     hazard_profile: str = "none"
+    variants: tuple[str, ...] = ()
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -233,6 +234,21 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
             "A sudden center-lane rockfall requiring one verified emergency escape."
         ),
     ),
+    "hazard_mixed": TrafficScenario(
+        name="hazard_mixed",
+        vehicles_count=0,
+        vehicles_density=1.0,
+        initial_lane_id=1,
+        variants=(
+            "hazard_broken_avoidance",
+            "hazard_solid_stop",
+            "hazard_solid_emergency",
+        ),
+        description=(
+            "A seeded composite scenario that samples one existing hazard and "
+            "road-marking situation per episode."
+        ),
+    ),
 }
 
 LEGACY_CURRICULUM_LEVELS: tuple[str, ...] = (
@@ -284,7 +300,7 @@ LANE_SAFETY_OBSERVATION_SIZE = 19
 def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
     """Translate a scenario into a HighwayEnv configuration dictionary."""
 
-    return {
+    config = {
         "lanes_count": 3,
         "vehicles_count": scenario.vehicles_count,
         "vehicles_density": scenario.vehicles_density,
@@ -325,3 +341,13 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
             "lateral": True,
         },
     }
+    if scenario.variants:
+        config["scenario_variants"] = tuple(
+            {
+                "name": variant_name,
+                "road_profile": TRAFFIC_SCENARIOS[variant_name].road_profile,
+                "hazard_profile": TRAFFIC_SCENARIOS[variant_name].hazard_profile,
+            }
+            for variant_name in scenario.variants
+        )
+    return config

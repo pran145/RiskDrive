@@ -654,6 +654,13 @@ class RiskDriveWrapper(gym.Wrapper):
         info["hazard_context"] = self._hazard_snapshot(
             self._previous_state
         ).to_dict()
+        active_variant = getattr(
+            self.highway,
+            "active_scenario_variant",
+            None,
+        )
+        if active_variant is not None:
+            info["scenario_variant"] = active_variant
         info["observation_version"] = (
             "road_rules_hazards_v2"
             if self.road_observation
@@ -844,6 +851,13 @@ class RiskDriveWrapper(gym.Wrapper):
         info["riskdrive"] = serializable_state(current)
         info["road_context"] = self.highway.road_context(current.x)
         info["hazard_context"] = hazard.to_dict()
+        active_variant = getattr(
+            self.highway,
+            "active_scenario_variant",
+            None,
+        )
+        if active_variant is not None:
+            info["scenario_variant"] = active_variant
         info["control"] = control_info
         info["safety_shield"] = {
             "enabled": self.safety_shield or self.necessary_lane_changes_only,
@@ -873,6 +887,8 @@ class RiskDriveWrapper(gym.Wrapper):
                 minimum_success_speed_mps=self.minimum_success_speed_mps,
             )
             episode_metrics["terminated_early"] = bool(terminated and not truncated)
+            if active_variant is not None:
+                episode_metrics["scenario_variant"] = active_variant
             info["episode_metrics"] = episode_metrics
 
         self._previous_state = current
