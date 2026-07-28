@@ -1181,7 +1181,7 @@ def make_env(
         config["offscreen_rendering"] = True
         config["screen_width"] = 1280
         config["screen_height"] = 520
-        config["scaling"] = 6.5
+        config["scaling"] = 4.5 if scenario_config.rear_end_risk else 6.5
     base_env = RiskDriveHighwayEnv(
         config=config,
         render_mode=render_mode,

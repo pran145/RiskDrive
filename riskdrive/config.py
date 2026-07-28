@@ -193,15 +193,16 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         road_profile="all_broken",
         hazard_sensor_range_m=320.0,
         rear_end_risk=True,
-        rear_end_trigger_seconds=(5.0, 10.0),
+        rear_end_trigger_seconds=(1.5, 3.0),
         rear_end_collision_probability=1.0,
         rear_end_near_miss_probability=0.0,
         other_vehicles_type=(
             "riskdrive.road_environment.HazardAwareIDMVehicle"
         ),
         description=(
-            "Two forward-moving NPCs collide ahead and remain as a stationary "
-            "wreck that surrounding traffic must avoid."
+            "Two distant forward-moving NPCs collide with each other, settle "
+            "into a stationary wreck, and become an obstacle for approaching "
+            "traffic."
         ),
     ),
     "dense": TrafficScenario(

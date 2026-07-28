@@ -213,13 +213,24 @@ class HazardAwareIDMVehicle(IDMVehicle):
 
 
 class RearEndActorVehicle(IDMVehicle):
-    """Forward-only actor that becomes immobile after the staged collision."""
+    """Forward-only actor with a shared-speed post-impact settling phase."""
+
+    POST_IMPACT_DECELERATION_MPS2 = 7.0
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
+        self.riskdrive_post_impact = False
         self.riskdrive_wreck = False
 
+    def begin_post_impact(self, shared_speed_mps: float) -> None:
+        self.riskdrive_post_impact = True
+        self.crashed = True
+        self.speed = max(float(shared_speed_mps), 0.0)
+        self.target_speed = 0.0
+        self.action = {"steering": 0.0, "acceleration": 0.0}
+
     def mark_as_wreck(self, hazard: RoadHazard) -> None:
+        self.riskdrive_post_impact = False
         self.riskdrive_wreck = True
         self.riskdrive_hazard = hazard
         self.crashed = True
@@ -231,6 +242,18 @@ class RearEndActorVehicle(IDMVehicle):
         if self.riskdrive_wreck:
             self.speed = 0.0
             self.action = {"steering": 0.0, "acceleration": 0.0}
+            self.on_state_update()
+            return
+        if self.riskdrive_post_impact:
+            direction = np.array(
+                [np.cos(self.heading), np.sin(self.heading)],
+                dtype=float,
+            )
+            self.position += direction * self.speed * dt
+            self.speed = max(
+                self.speed - self.POST_IMPACT_DECELERATION_MPS2 * dt,
+                0.0,
+            )
             self.on_state_update()
             return
         super().step(dt)
@@ -441,6 +464,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.rear_end_event_lane: int | None = None
         self.rear_end_trigger_time_s: float | None = None
         self.rear_end_triggered_at_s: float | None = None
+        self.rear_end_impact_at_s: float | None = None
+        self.rear_end_settled_at_s: float | None = None
         self.rear_end_reaction_delay_s = 0.0
         self.rear_end_leader_distance_m = 0.0
         self.rear_end_initial_gap_m = 0.0
@@ -489,7 +514,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 self.np_random.integers(int(self.config["lanes_count"]))
             )
             self.rear_end_leader_distance_m = float(
-                self.np_random.uniform(180.0, 260.0)
+                self.np_random.uniform(260.0, 320.0)
             )
             self.rear_end_phase = "monitoring"
         super()._reset()
@@ -625,12 +650,31 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             )
             self.rear_end_triggered_at_s = elapsed_seconds
             self.rear_end_phase = "active"
+        if self.rear_end_phase == "post_impact":
+            assert self.rear_end_leader is not None
+            assert self.rear_end_follower is not None
+            if max(
+                float(self.rear_end_leader.speed),
+                float(self.rear_end_follower.speed),
+            ) <= 0.5:
+                self._register_rear_end_wreck()
+                self.rear_end_settled_at_s = elapsed_seconds
+                self.rear_end_phase = "collision"
+            return
         if self.rear_end_phase != "active":
             return
         if self._rear_end_pair_is_colliding():
+            assert self.rear_end_leader is not None
+            assert self.rear_end_follower is not None
             self.rear_end_collision_detected = True
-            self._register_rear_end_wreck()
-            self.rear_end_phase = "collision"
+            shared_speed = 0.5 * (
+                max(float(self.rear_end_leader.speed), 0.0)
+                + max(float(self.rear_end_follower.speed), 0.0)
+            )
+            self.rear_end_leader.begin_post_impact(shared_speed)
+            self.rear_end_follower.begin_post_impact(shared_speed)
+            self.rear_end_impact_at_s = elapsed_seconds
+            self.rear_end_phase = "post_impact"
         elif (
             self.rear_end_event_mode == "near_miss"
             and self.rear_end_triggered_at_s is not None
@@ -660,7 +704,6 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             or self.rear_end_follower is None
         ):
             return
-        self._pose_rear_end_wreck_actors()
         actors = (self.rear_end_leader, self.rear_end_follower)
         half_length = max(float(actor.LENGTH) for actor in actors) / 2.0
         wreck = RoadHazard(
@@ -679,28 +722,6 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.hazard_field = HazardField((*self.hazard_field.hazards, wreck))
         for actor in actors:
             actor.mark_as_wreck(wreck)
-
-    def _pose_rear_end_wreck_actors(self) -> None:
-        """Keep both crashed vehicles visibly distinct while still in contact."""
-
-        assert self.rear_end_leader is not None
-        assert self.rear_end_follower is not None
-        leader = self.rear_end_leader
-        follower = self.rear_end_follower
-        lane = self.road.network.get_lane(leader.lane_index)
-        follower_x = min(float(leader.position[0]), float(follower.position[0]))
-        contact_gap_m = 0.84 * min(float(leader.LENGTH), float(follower.LENGTH))
-        leader_x = follower_x + contact_gap_m
-        base_heading = float(lane.heading_at(follower_x))
-
-        leader.position = lane.position(leader_x, -0.45)
-        follower.position = lane.position(follower_x, 0.25)
-        leader.heading = base_heading + np.deg2rad(5.0)
-        follower.heading = base_heading
-        leader.color = (225, 75, 75)
-        follower.color = (255, 155, 65)
-        leader.on_state_update()
-        follower.on_state_update()
 
     def _ego_collided_with_rear_end_actor(self) -> bool:
         if not bool(getattr(self.vehicle, "crashed", False)):
@@ -731,6 +752,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             "lane": self.rear_end_event_lane,
             "trigger_time_s": self.rear_end_trigger_time_s,
             "triggered_at_s": self.rear_end_triggered_at_s,
+            "impact_at_s": self.rear_end_impact_at_s,
+            "settled_at_s": self.rear_end_settled_at_s,
             "reaction_delay_s": self.rear_end_reaction_delay_s,
             "initial_leader_distance_m": self.rear_end_leader_distance_m,
             "initial_pair_gap_m": self.rear_end_initial_gap_m,
@@ -881,6 +904,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         )
         leader.target_speed = speed
         follower.target_speed = speed
+        leader.color = (85, 160, 235)
+        follower.color = (235, 190, 70)
         self.rear_end_leader = leader
         self.rear_end_follower = follower
         self.road.vehicles.extend((leader, follower))

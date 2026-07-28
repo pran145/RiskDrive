@@ -12,7 +12,7 @@ def test_rear_end_risk_is_one_additive_dashboard_scenario() -> None:
     scenario = TRAFFIC_SCENARIOS["rear_end_risk"]
 
     assert scenario.rear_end_risk is True
-    assert scenario.rear_end_trigger_seconds == (5.0, 10.0)
+    assert scenario.rear_end_trigger_seconds == (1.5, 3.0)
     assert scenario.rear_end_collision_probability == pytest.approx(1.0)
     assert scenario.rear_end_near_miss_probability == pytest.approx(0.0)
     assert scenario.hazard_sensor_range_m == pytest.approx(320.0)
@@ -41,10 +41,10 @@ def test_rear_end_layout_is_seeded_and_variable() -> None:
 
             assert event["phase"] == "monitoring"
             assert event["mode"] == "collision"
-            assert 5.0 <= float(event["trigger_time_s"]) <= 10.0
-            assert 180.0 <= float(event["initial_leader_distance_m"]) <= 260.0
+            assert 1.5 <= float(event["trigger_time_s"]) <= 3.0
+            assert 260.0 <= float(event["initial_leader_distance_m"]) <= 320.0
             assert 10.0 <= float(event["initial_pair_gap_m"]) <= 14.0
-            assert float(event["ego_distance_m"]) > 160.0
+            assert float(event["ego_distance_m"]) > 240.0
             actors = [
                 vehicle
                 for vehicle in env.highway.road.vehicles
@@ -84,7 +84,17 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
         idle = env.highway.action_type.actions_indexes["IDLE"]
         wreck_positions: tuple[float, float] | None = None
         wreck_lateral_positions: tuple[float, float] | None = None
-        actors = []
+        phases: list[str] = []
+        actor_tracks: dict[str, list[float]] = {"leader": [], "follower": []}
+        impact_distance_m: float | None = None
+        settled_distance_m: float | None = None
+        post_impact_gap_m: float | None = None
+        actors = [
+            vehicle
+            for vehicle in env.highway.road.vehicles
+            if hasattr(vehicle, "riskdrive_rear_end_actor")
+        ]
+        assert actors[0].color != actors[1].color
         for _step in range(225):
             _observation, _reward, terminated, truncated, info = env.step(idle)
             actors = [
@@ -93,16 +103,44 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
                 if hasattr(vehicle, "riskdrive_rear_end_actor")
             ]
             assert all(float(actor.speed) >= 0.0 for actor in actors)
-            if info["rear_end_event"]["wreck_active"]:
+            event = info["rear_end_event"]
+            phase = str(event["phase"])
+            if not phases or phases[-1] != phase:
+                phases.append(phase)
+            for actor in actors:
+                actor_tracks[str(actor.riskdrive_rear_end_actor)].append(
+                    float(actor.position[0])
+                )
+            if phase == "post_impact":
+                assert float(actors[0].speed) == pytest.approx(
+                    float(actors[1].speed)
+                )
+                if impact_distance_m is None:
+                    impact_distance_m = float(event["ego_distance_m"])
+                    post_impact_gap_m = float(event["pair_gap_m"])
+            if event["wreck_active"]:
                 wreck_positions = tuple(
                     float(actor.position[0]) for actor in actors
                 )
                 wreck_lateral_positions = tuple(
                     float(actor.position[1]) for actor in actors
                 )
+                settled_distance_m = float(event["ego_distance_m"])
                 break
             assert not (terminated or truncated)
 
+        assert phases == ["monitoring", "active", "post_impact", "collision"]
+        assert impact_distance_m is not None
+        assert settled_distance_m is not None
+        assert impact_distance_m > settled_distance_m > 190.0
+        assert post_impact_gap_m is not None
+        assert 4.0 <= post_impact_gap_m <= 5.01
+        for track in actor_tracks.values():
+            movements = [
+                current - previous
+                for previous, current in zip(track, track[1:], strict=False)
+            ]
+            assert all(0.0 <= movement <= 6.0 for movement in movements)
         assert wreck_positions is not None
         assert wreck_lateral_positions is not None
         assert info["rear_end_event"]["npc_collision"] is True
@@ -112,14 +150,18 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
         assert info["hazard_context"]["detected"] is True
         assert info["hazard_context"]["kind"] == "debris"
         assert len(env.highway.road.vehicles) == initial_vehicle_count
-        assert abs(wreck_positions[0] - wreck_positions[1]) < actors[0].LENGTH
+        assert abs(wreck_positions[0] - wreck_positions[1]) <= actors[0].LENGTH
         assert abs(
             wreck_lateral_positions[0] - wreck_lateral_positions[1]
-        ) == pytest.approx(0.7)
-        assert float(actors[0].heading) != pytest.approx(
+        ) == pytest.approx(0.0)
+        assert float(actors[0].heading) == pytest.approx(
             float(actors[1].heading)
         )
-        assert actors[0].color != actors[1].color
+        settling_duration_s = (
+            float(info["rear_end_event"]["settled_at_s"])
+            - float(info["rear_end_event"]["impact_at_s"])
+        )
+        assert 0.75 <= settling_duration_s <= 2.0
 
         for _step in range(30):
             _observation, _reward, _terminated, _truncated, _info = env.step(idle)
