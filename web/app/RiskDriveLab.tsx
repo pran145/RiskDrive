@@ -54,9 +54,9 @@ const SCENARIOS: Record<
   },
   rear_end_flow: {
     label: "Rear End Flow",
-    eyebrow: "Live crash event",
-    description: "Two ordinary NPCs collide inside dense, moving traffic.",
-    density: 22,
+    eyebrow: "26 vehicles",
+    description: "Two ordinary NPCs collide inside a fuller, moving traffic flow.",
+    density: 26,
   },
 };
 

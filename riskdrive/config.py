@@ -108,6 +108,7 @@ class TrafficScenario:
     variants: tuple[str, ...] = ()
     hazard_appearance_modes: tuple[str, ...] = ()
     flow_variants: tuple[str, ...] = ()
+    flow_vehicle_count_bonus: int = 0
     dynamic_hazard: bool = False
     hazard_warmup_seconds: tuple[float, float] = (0.0, 0.0)
     hazard_recovery_seconds: float = 0.0
@@ -222,6 +223,7 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
             "same_direction_flow",
             "flow_challenge",
         ),
+        flow_vehicle_count_bonus=4,
         hazard_sensor_range_m=320.0,
         rear_end_risk=True,
         rear_end_flow_integrated=True,
@@ -575,7 +577,10 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         config["flow_variants"] = tuple(
             {
                 "name": flow_name,
-                "vehicles_count": TRAFFIC_SCENARIOS[flow_name].vehicles_count,
+                "vehicles_count": (
+                    TRAFFIC_SCENARIOS[flow_name].vehicles_count
+                    + scenario.flow_vehicle_count_bonus
+                ),
                 "vehicles_density": TRAFFIC_SCENARIOS[flow_name].vehicles_density,
                 "initial_lane_id": TRAFFIC_SCENARIOS[flow_name].initial_lane_id,
                 "traffic_speed_range_mps": TRAFFIC_SCENARIOS[

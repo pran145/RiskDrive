@@ -37,6 +37,7 @@ def test_rear_end_flow_is_the_only_dashboard_rear_end_scenario() -> None:
         "same_direction_flow",
         "flow_challenge",
     )
+    assert scenario.flow_vehicle_count_bonus == 4
     assert DASHBOARD_SCENARIOS.count("rear_end_flow") == 1
 
 
@@ -57,7 +58,9 @@ def test_rear_end_flow_uses_two_normal_flow_slots_as_crash_actors() -> None:
             ]
 
             assert len(actors) == 2
-            assert len(env.highway.road.vehicles) == flow.vehicles_count + 1
+            assert len(env.highway.road.vehicles) == (
+                flow.vehicles_count + scenario.flow_vehicle_count_bonus + 1
+            )
             assert all(getattr(actor, "color", None) is None for actor in actors)
             assert (
                 env.highway.config["other_vehicles_type"]

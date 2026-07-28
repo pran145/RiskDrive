@@ -33,7 +33,10 @@ test("server-renders the RiskDrive interactive lab", async () => {
   assert.match(html, /Interactive scenario lab/);
   assert.match(html, /Hazard Mixed/);
   assert.match(html, /Rear End Flow/);
-  assert.match(html, /Two ordinary NPCs collide inside dense, moving traffic/);
+  assert.match(
+    html,
+    /Two ordinary NPCs collide inside a fuller, moving traffic flow/,
+  );
   assert.match(html, /NPC-to-NPC impact/);
   assert.match(html, /Traffic seed/);
   assert.match(html, /Model training and seeded evaluation remain in/);
