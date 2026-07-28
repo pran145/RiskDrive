@@ -36,6 +36,8 @@ class EpisodeMetrics:
     emergency_brake_steps: int = 0
     emergency_steers: int = 0
     hazard_exposure_steps: int = 0
+    hazard_first_detected_distance_m: float | None = None
+    hazard_first_response_distance_m: float | None = None
     safe_hazard_stops: int = 0
     emergency_hazard_escapes: int = 0
     hazard_collision: bool = False
@@ -74,6 +76,12 @@ class EpisodeMetrics:
             "emergency_brake_steps": self.emergency_brake_steps,
             "emergency_steers": self.emergency_steers,
             "hazard_exposure_steps": self.hazard_exposure_steps,
+            "hazard_first_detected_distance_m": (
+                self.hazard_first_detected_distance_m
+            ),
+            "hazard_first_response_distance_m": (
+                self.hazard_first_response_distance_m
+            ),
             "safe_hazard_stops": self.safe_hazard_stops,
             "emergency_hazard_escapes": self.emergency_hazard_escapes,
             "hazard_collision": self.hazard_collision,

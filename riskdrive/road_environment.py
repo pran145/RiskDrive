@@ -130,6 +130,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 "dynamic_hazard": False,
                 "hazard_warmup_seconds": (0.0, 0.0),
                 "hazard_recovery_seconds": 0.0,
+                "hazard_sensor_range_m": None,
                 "speed_limit": 30.0,
             }
         )
@@ -164,34 +165,40 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         variants = tuple(self.config.get("scenario_variants", ()))
         self.active_scenario_variant: str | None = None
         planned_hazard_profile: str | None = None
+        hazard_spawn_mode = "static"
         if variants:
             selected = variants[int(self.np_random.integers(len(variants)))]
             self.config["road_profile"] = selected["road_profile"]
             planned_hazard_profile = str(selected["hazard_profile"])
+            hazard_spawn_mode = str(selected.get("spawn_mode", "static"))
             self.active_scenario_variant = str(selected["name"])
 
         self.dynamic_hazard_enabled = bool(self.config.get("dynamic_hazard", False))
         self.pending_hazard_profile = (
-            planned_hazard_profile if self.dynamic_hazard_enabled else None
+            planned_hazard_profile
+            if self.dynamic_hazard_enabled and hazard_spawn_mode == "sudden"
+            else None
         )
         if planned_hazard_profile is not None:
             self.config["hazard_profile"] = (
                 "none"
-                if self.dynamic_hazard_enabled
+                if self.pending_hazard_profile is not None
                 else planned_hazard_profile
             )
         warmup_min, warmup_max = self.config.get(
             "hazard_warmup_seconds",
             (0.0, 0.0),
         )
-        self.hazard_activation_time_s = float(
-            self.np_random.uniform(warmup_min, warmup_max)
+        self.hazard_activation_time_s: float | None = (
+            float(self.np_random.uniform(warmup_min, warmup_max))
+            if self.pending_hazard_profile is not None
+            else None
         )
         self.hazard_activated_at_s: float | None = None
         self.hazard_resolved_at_s: float | None = None
         self.hazard_phase = (
             "normal_flow"
-            if self.dynamic_hazard_enabled and self.pending_hazard_profile
+            if self.dynamic_hazard_enabled
             else "static"
         )
         self.hazard_corridor_vehicles_removed = 0
@@ -228,7 +235,10 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         if (
             self.hazard_phase != "normal_flow"
             or self.pending_hazard_profile is None
-            or elapsed_seconds < self.hazard_activation_time_s
+            or (
+                self.hazard_activation_time_s is not None
+                and elapsed_seconds < self.hazard_activation_time_s
+            )
         ):
             return False
         profile = HAZARD_PROFILES[self.pending_hazard_profile]
@@ -246,6 +256,10 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.hazard_activated_at_s = elapsed_seconds
         self.hazard_phase = "hazard_active"
         return True
+
+    def note_hazard_detected(self) -> None:
+        if self.dynamic_hazard_enabled and self.hazard_phase == "normal_flow":
+            self.hazard_phase = "planning"
 
     def mark_hazard_resolved(self, elapsed_seconds: float) -> None:
         if self.dynamic_hazard_enabled and self.hazard_phase == "hazard_active":
@@ -412,6 +426,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             lane_count=int(self.config["lanes_count"]),
             emergency_deceleration_mps2=emergency_deceleration_mps2,
             stopping_buffer_m=stopping_buffer_m,
+            sensor_range_m=self.config.get("hazard_sensor_range_m"),
         ).to_dict()
 
     def boundary_at(

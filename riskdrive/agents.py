@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -149,3 +150,85 @@ class RuleBasedPolicy:
         if float(ego.speed) > self.target_speed_mps + 1.0:
             return actions["SLOWER"]
         return actions["IDLE"]
+
+
+class HazardAwareRuleBasedPolicy(RuleBasedPolicy):
+    """Long-range planning baseline for the additive hazard-flow scenarios."""
+
+    def __init__(
+        self,
+        target_speed_mps: float = 25.0,
+        *,
+        planning_distance_m: float = 320.0,
+        comfortable_deceleration_mps2: float = 2.0,
+        stopping_buffer_m: float = 30.0,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(target_speed_mps=target_speed_mps, **kwargs)
+        self.planning_distance_m = planning_distance_m
+        self.comfortable_deceleration_mps2 = comfortable_deceleration_mps2
+        self.stopping_buffer_m = stopping_buffer_m
+
+    def _hazard_action(self, env: Any) -> int | None:
+        highway = env.unwrapped
+        actions = self._action_map(highway)
+        hazard = env._hazard_snapshot()
+        distance = hazard.current_lane_distance_m
+        if not hazard.detected:
+            return None
+        if not isfinite(distance):
+            if any(isfinite(value) for value in hazard.lane_distances_m):
+                return actions["IDLE"]
+            return None
+
+        ego = highway.vehicle
+        lane = self._lane(ego)
+        lane_count = int(highway.config["lanes_count"])
+        if hazard.all_lanes_blocked:
+            comfortable_stop_distance = (
+                float(ego.speed) ** 2
+                / (2.0 * self.comfortable_deceleration_mps2)
+                + self.stopping_buffer_m
+            )
+            if distance <= comfortable_stop_distance:
+                return actions["SLOWER"]
+            return actions["IDLE"]
+
+        if distance > self.planning_distance_m:
+            return None
+        candidates: list[tuple[float, str]] = []
+        for target_lane, action_name, direction in (
+            (lane - 1, "LANE_LEFT", LaneChangeDirection.LEFT),
+            (lane + 1, "LANE_RIGHT", LaneChangeDirection.RIGHT),
+        ):
+            if target_lane < 0 or target_lane >= lane_count:
+                continue
+            if hazard.lane_blocked[target_lane]:
+                continue
+            ahead, behind = self._lane_gaps(highway, target_lane)
+            boundary = highway.boundary_at(
+                float(ego.position[0]),
+                lane,
+                int(direction),
+            )
+            if (
+                can_cross(boundary)
+                and min(ahead, behind) > max(self.lane_change_gap_m, 18.0)
+            ):
+                candidates.append((min(ahead, behind), action_name))
+        if candidates:
+            _gap, action_name = max(candidates)
+            return actions[action_name]
+
+        if distance <= 180.0:
+            return actions["SLOWER"]
+        return actions["IDLE"]
+
+    def action(self, observation: Any, env: Any) -> int:
+        del observation
+        if env.lane_change.active:
+            return super().action(None, env)
+        hazard_action = self._hazard_action(env)
+        if hazard_action is not None:
+            return hazard_action
+        return super().action(None, env)

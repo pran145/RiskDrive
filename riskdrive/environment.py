@@ -165,6 +165,7 @@ class RiskDriveWrapper(gym.Wrapper):
                 self.safety.config.emergency_deceleration_mps2
             ),
             stopping_buffer_m=self.safety.config.stopping_buffer_m,
+            sensor_range_m=self.highway.config.get("hazard_sensor_range_m"),
         )
 
     def _initialize_same_direction_traffic(self) -> None:
@@ -266,6 +267,17 @@ class RiskDriveWrapper(gym.Wrapper):
         )
 
         if self._lane_change_return_lane is not None:
+            hazard = self._hazard_snapshot()
+            return_lane_blocked = (
+                hazard.detected
+                and self._lane_change_return_lane < len(hazard.lane_blocked)
+                and hazard.lane_blocked[self._lane_change_return_lane]
+                and isfinite(
+                    hazard.lane_distances_m[self._lane_change_return_lane]
+                )
+            )
+            if hazard.detected and return_lane_blocked:
+                return actions["IDLE"], "hazard_return_lane_blocked"
             if lane == self._lane_change_return_lane:
                 # The mandatory signal-distance controller may still be holding
                 # the first request. Let it arbitrate the opposite request and
@@ -284,8 +296,21 @@ class RiskDriveWrapper(gym.Wrapper):
             return action, None
 
         current_ahead, _behind, current_ttc, _rear_ttc = self._lane_safety(lane)
+        hazard = self._hazard_snapshot()
+        hazard_blocks_current_lane = (
+            hazard.detected
+            and isfinite(hazard.current_lane_distance_m)
+            and not hazard.all_lanes_blocked
+        )
+        if hazard_blocks_current_lane:
+            current_ahead = min(
+                current_ahead,
+                hazard.current_lane_distance_m,
+            )
+            current_ttc = min(current_ttc, hazard.current_lane_ttc_s)
         lane_is_blocked = (
-            current_ahead <= self.lane_change_need_gap_m
+            hazard_blocks_current_lane
+            or current_ahead <= self.lane_change_need_gap_m
             and (
                 current_ttc <= self.lane_change_need_ttc_s
                 or current_ahead <= self.near_gap_m * 1.5
@@ -295,7 +320,10 @@ class RiskDriveWrapper(gym.Wrapper):
             return actions["IDLE"], "lane_change_not_necessary"
         if not target_is_safe:
             return actions["SLOWER"], "lane_change_target_unsafe"
-        if ahead < current_ahead + self.lane_change_advantage_m:
+        if (
+            not hazard_blocks_current_lane
+            and ahead < current_ahead + self.lane_change_advantage_m
+        ):
             return actions["SLOWER"], "lane_change_no_clear_advantage"
 
         self._lane_change_return_lane = lane
@@ -698,6 +726,8 @@ class RiskDriveWrapper(gym.Wrapper):
             self._lane_change_cooldown_remaining -= 1
         current = self._state()
         hazard = self._hazard_snapshot(current)
+        if hazard.detected:
+            self.highway.note_hazard_detected()
         previous = self._previous_state or current
         dt = 1.0 / self.policy_frequency
 
@@ -734,9 +764,9 @@ class RiskDriveWrapper(gym.Wrapper):
         )
         safety_action = SafetyAction(control_info["safety"]["action"])
         safety_intervention = safety_action is not SafetyAction.NONE
-        hazard_collision = any(
-            bool(getattr(obstacle, "crashed", False))
-            and hasattr(obstacle, "riskdrive_hazard")
+        hazard_collision = collision and any(
+            hasattr(obstacle, "riskdrive_hazard")
+            and bool(self.highway.vehicle._is_colliding(obstacle, 0.0)[0])
             for obstacle in self.highway.road.objects
         )
         safe_hazard_stop = (
@@ -848,6 +878,35 @@ class RiskDriveWrapper(gym.Wrapper):
             and control_info["lane_change_event"] == LaneChangeEvent.READY.value
         )
         metrics.hazard_exposure_steps += int(hazard.detected)
+        visible_hazard_distances = [
+            distance
+            for distance in hazard.lane_distances_m
+            if isfinite(distance)
+        ]
+        visible_hazard_distance = (
+            min(visible_hazard_distances)
+            if visible_hazard_distances
+            else None
+        )
+        if (
+            metrics.hazard_first_detected_distance_m is None
+            and visible_hazard_distance is not None
+        ):
+            metrics.hazard_first_detected_distance_m = visible_hazard_distance
+        actions = self._action_indexes()
+        proactive_hazard_response = (
+            hazard.detected
+            and visible_hazard_distance is not None
+            and (
+                bool(control_info["lane_change_request_accepted"])
+                or requested_action == actions["SLOWER"]
+            )
+        )
+        if (
+            metrics.hazard_first_response_distance_m is None
+            and proactive_hazard_response
+        ):
+            metrics.hazard_first_response_distance_m = visible_hazard_distance
         metrics.hazard_collision = (
             metrics.hazard_collision or hazard_collision
         )

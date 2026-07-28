@@ -230,11 +230,14 @@ requests, a safe stop, or a verified emergency escape.
 
 The additive `hazard_flow_easy`, `hazard_flow_light`,
 `hazard_flow_moderate`, and `hazard_flow_challenge` scenarios preserve their
-matching flow level, run normal traffic first, then dynamically activate one of
-the three existing hazard situations. `hazard_mixed` samples both the flow
-difficulty and hazard type. A five-second recovery phase follows successful
-avoidance, so the replay does not end immediately. Telemetry reports the
-selected `flow_variant`, `scenario_variant`, and event phase.
+matching flow level. Distant rockfall and landslide hazards exist from reset,
+enter a 350 m sensor envelope with distance-dependent confidence, and leave room
+for a signaled early merge or comfortable stop. A smaller share of episodes
+retain a genuinely sudden rockfall for emergency-response testing.
+`hazard_mixed` samples both the flow difficulty and hazard type. A five-second
+recovery phase follows successful avoidance, so the replay does not end
+immediately. Telemetry reports the selected `flow_variant`, `scenario_variant`,
+event phase, first detection distance, and first planned-response distance.
 
 Train the four flow-with-hazard levels in order with:
 

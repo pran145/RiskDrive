@@ -211,6 +211,7 @@ class HazardField:
         lane_count: int,
         emergency_deceleration_mps2: float,
         stopping_buffer_m: float,
+        sensor_range_m: float | None = None,
     ) -> HazardSnapshot:
         lane_distances = tuple(
             self.nearest_distance(x_m=x_m, lane=lane)
@@ -223,12 +224,21 @@ class HazardField:
         reference_hazard = current_hazard or self._nearest_hazard_any_lane(
             x_m=x_m
         )
-        if reference_hazard is None:
+        reference_distance = (
+            max(reference_hazard.start_m - x_m, 0.0)
+            if reference_hazard is not None
+            else inf
+        )
+        outside_sensor_range = (
+            sensor_range_m is not None
+            and reference_distance > sensor_range_m
+        )
+        if reference_hazard is None or outside_sensor_range:
             return HazardSnapshot(
                 kind=None,
                 current_lane_distance_m=inf,
                 current_lane_ttc_s=inf,
-                lane_distances_m=lane_distances,
+                lane_distances_m=tuple(inf for _ in range(lane_count)),
                 lane_blocked=tuple(False for _ in range(lane_count)),
                 all_lanes_blocked=False,
                 dynamic=False,
@@ -258,6 +268,10 @@ class HazardField:
             speed**2 / (2.0 * max(emergency_deceleration_mps2, 0.01))
             + stopping_buffer_m
         )
+        confidence = reference_hazard.confidence
+        if sensor_range_m is not None and sensor_range_m > 0.0:
+            proximity = 1.0 - min(reference_distance / sensor_range_m, 1.0)
+            confidence *= 0.25 + 0.75 * proximity
         return HazardSnapshot(
             kind=reference_hazard.kind,
             current_lane_distance_m=distance,
@@ -266,7 +280,7 @@ class HazardField:
             lane_blocked=lane_blocked,
             all_lanes_blocked=all(lane_blocked),
             dynamic=reference_hazard.dynamic,
-            confidence=reference_hazard.confidence,
+            confidence=confidence,
             required_stopping_distance_m=stopping_distance,
             braking_sufficient=distance >= stopping_distance,
         )
@@ -306,6 +320,30 @@ HAZARD_PROFILES: dict[str, HazardProfile] = {
                 kind=HazardKind.ROCKFALL,
                 distance_ahead_m=32.0,
                 blocked_lanes=(1,),
+            ),
+        ),
+    ),
+    "rockfall_flow_distant": HazardProfile(
+        "rockfall_flow_distant",
+        (
+            HazardSpawn(
+                identifier="distant-flow-rockfall",
+                kind=HazardKind.ROCKFALL,
+                distance_ahead_m=520.0,
+                blocked_lanes=(1,),
+            ),
+        ),
+    ),
+    "landslide_flow_distant": HazardProfile(
+        "landslide_flow_distant",
+        (
+            HazardSpawn(
+                identifier="distant-flow-landslide",
+                kind=HazardKind.LANDSLIDE,
+                distance_ahead_m=480.0,
+                blocked_lanes=(0, 1, 2),
+                length_m=12.0,
+                width_m=3.5,
             ),
         ),
     ),

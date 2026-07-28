@@ -110,6 +110,7 @@ class TrafficScenario:
     dynamic_hazard: bool = False
     hazard_warmup_seconds: tuple[float, float] = (0.0, 0.0)
     hazard_recovery_seconds: float = 0.0
+    hazard_sensor_range_m: float | None = None
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -246,6 +247,14 @@ HAZARD_VARIANTS: tuple[str, ...] = (
     "hazard_solid_emergency",
 )
 
+FLOW_HAZARD_VARIANTS: tuple[str, ...] = (
+    "hazard_broken_avoidance",
+    "hazard_broken_avoidance",
+    "hazard_solid_stop",
+    "hazard_solid_stop",
+    "hazard_solid_emergency",
+)
+
 
 def _hazard_flow_scenario(
     flow_name: str,
@@ -257,13 +266,14 @@ def _hazard_flow_scenario(
     flow = TRAFFIC_SCENARIOS[flow_name]
     return flow.with_overrides(
         name=f"hazard_{flow_name}",
-        variants=HAZARD_VARIANTS,
+        variants=FLOW_HAZARD_VARIANTS,
         dynamic_hazard=True,
         hazard_warmup_seconds=warmup_seconds,
         hazard_recovery_seconds=5.0,
+        hazard_sensor_range_m=350.0,
         description=(
-            f"{flow.description} A seeded natural-road hazard appears after "
-            "a normal-flow warmup."
+            f"{flow.description} A seeded distant hazard enters the sensor "
+            "envelope during flow, or a rare sudden rockfall appears later."
         ),
     )
 
@@ -292,7 +302,7 @@ TRAFFIC_SCENARIOS.update(
             vehicles_density=0.65,
             initial_lane_id=1,
             traffic_speed_range_mps=(22.0, 28.0),
-            variants=HAZARD_VARIANTS,
+            variants=FLOW_HAZARD_VARIANTS,
             flow_variants=(
                 "flow_easy",
                 "flow_light",
@@ -302,6 +312,7 @@ TRAFFIC_SCENARIOS.update(
             dynamic_hazard=True,
             hazard_warmup_seconds=(8.0, 12.0),
             hazard_recovery_seconds=5.0,
+            hazard_sensor_range_m=350.0,
             description=(
                 "A seeded composite that samples both a flow difficulty and a "
                 "natural-road hazard after a normal-flow warmup."
@@ -397,6 +408,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "dynamic_hazard": scenario.dynamic_hazard,
         "hazard_warmup_seconds": scenario.hazard_warmup_seconds,
         "hazard_recovery_seconds": scenario.hazard_recovery_seconds,
+        "hazard_sensor_range_m": scenario.hazard_sensor_range_m,
         "observation": {
             "type": "Kinematics",
             "vehicles_count": 10,
@@ -420,11 +432,34 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         },
     }
     if scenario.variants:
+        flow_profile_overrides = {
+            "hazard_broken_avoidance": (
+                "rockfall_flow_distant",
+                "distant",
+            ),
+            "hazard_solid_stop": (
+                "landslide_flow_distant",
+                "distant",
+            ),
+            "hazard_solid_emergency": (
+                "rockfall_solid_emergency",
+                "sudden",
+            ),
+        }
         config["scenario_variants"] = tuple(
             {
                 "name": variant_name,
                 "road_profile": TRAFFIC_SCENARIOS[variant_name].road_profile,
-                "hazard_profile": TRAFFIC_SCENARIOS[variant_name].hazard_profile,
+                "hazard_profile": (
+                    flow_profile_overrides[variant_name][0]
+                    if scenario.dynamic_hazard
+                    else TRAFFIC_SCENARIOS[variant_name].hazard_profile
+                ),
+                "spawn_mode": (
+                    flow_profile_overrides[variant_name][1]
+                    if scenario.dynamic_hazard
+                    else "static"
+                ),
             }
             for variant_name in scenario.variants
         )

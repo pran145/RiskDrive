@@ -16,7 +16,11 @@ if str(PROJECT_ROOT) not in sys.path:
 if sys.platform == "darwin":
     os.environ.setdefault("SDL_VIDEODRIVER", "offscreen")
 
-from riskdrive.agents import RuleBasedPolicy, SB3Policy  # noqa: E402
+from riskdrive.agents import (  # noqa: E402
+    HazardAwareRuleBasedPolicy,
+    RuleBasedPolicy,
+    SB3Policy,
+)
 from riskdrive.config import (  # noqa: E402
     REWARD_PROFILES,
     TRAFFIC_SCENARIOS,
@@ -349,7 +353,12 @@ progress_slot = simulation_column.empty()
 if run:
     scenario = TRAFFIC_SCENARIOS[scenario_name]
     if agent_name == "Rule-based baseline":
-        policy = RuleBasedPolicy(target_speed_mps=scenario.target_speed_mps)
+        policy_type = (
+            HazardAwareRuleBasedPolicy
+            if scenario.dynamic_hazard
+            else RuleBasedPolicy
+        )
+        policy = policy_type(target_speed_mps=scenario.target_speed_mps)
     else:
         policy = SB3Policy.load(models_dir / agent_name)
 
@@ -405,6 +414,12 @@ if run:
                 "Hazard phase",
                 metrics["hazard_phase"].replace("_", " ").title(),
             )
+        detection_distance = metrics.get("hazard_first_detected_distance_m")
+        if detection_distance is not None:
+            st.metric("First detection", f"{detection_distance:.0f} m")
+        response_distance = metrics.get("hazard_first_response_distance_m")
+        if response_distance is not None:
+            st.metric("First planned response", f"{response_distance:.0f} m")
         st.metric("Near-collisions", metrics["near_collisions"])
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])
