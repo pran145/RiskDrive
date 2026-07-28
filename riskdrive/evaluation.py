@@ -155,6 +155,9 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
             "emergency_hazard_escapes"
         ),
         "hazard_collision_rate": mean("hazard_collision"),
+        "rear_end_event_trigger_rate": mean("rear_end_event_triggered"),
+        "rear_end_npc_collision_rate": mean("rear_end_npc_collision"),
+        "rear_end_ego_involvement_rate": mean("rear_end_ego_involved"),
         "hard_brakes_per_episode": mean("hard_brakes"),
         "average_return": mean("return"),
     }

@@ -111,6 +111,10 @@ class TrafficScenario:
     hazard_warmup_seconds: tuple[float, float] = (0.0, 0.0)
     hazard_recovery_seconds: float = 0.0
     hazard_sensor_range_m: float | None = None
+    rear_end_risk: bool = False
+    rear_end_trigger_seconds: tuple[float, float] = (0.0, 0.0)
+    rear_end_collision_probability: float = 0.0
+    rear_end_near_miss_probability: float = 0.0
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -178,6 +182,23 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         initial_lane_id=1,
         traffic_speed_range_mps=(20.0, 29.0),
         description="Held-out-style one-way flow with dense, varied traffic.",
+    ),
+    "rear_end_risk": TrafficScenario(
+        name="rear_end_risk",
+        vehicles_count=12,
+        vehicles_density=0.60,
+        duration_seconds=45,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(22.0, 27.0),
+        road_profile="all_broken",
+        rear_end_risk=True,
+        rear_end_trigger_seconds=(5.0, 12.0),
+        rear_end_collision_probability=0.55,
+        rear_end_near_miss_probability=0.30,
+        description=(
+            "A seeded lead-vehicle hard-braking event in which a delayed "
+            "follower may rear-end, narrowly avoid, or never enter the event."
+        ),
     ),
     "dense": TrafficScenario(
         name="dense",
@@ -380,6 +401,7 @@ HAZARD_FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
 DASHBOARD_SCENARIOS: tuple[str, ...] = (
     *FLOW_CURRICULUM_LEVELS,
     "hazard_mixed",
+    "rear_end_risk",
 )
 
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
@@ -420,6 +442,14 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "hazard_warmup_seconds": scenario.hazard_warmup_seconds,
         "hazard_recovery_seconds": scenario.hazard_recovery_seconds,
         "hazard_sensor_range_m": scenario.hazard_sensor_range_m,
+        "rear_end_risk": scenario.rear_end_risk,
+        "rear_end_trigger_seconds": scenario.rear_end_trigger_seconds,
+        "rear_end_collision_probability": (
+            scenario.rear_end_collision_probability
+        ),
+        "rear_end_near_miss_probability": (
+            scenario.rear_end_near_miss_probability
+        ),
         "observation": {
             "type": "Kinematics",
             "vehicles_count": 10,

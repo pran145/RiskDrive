@@ -182,6 +182,8 @@ class RiskDriveWrapper(gym.Wrapper):
         for vehicle in self._road_entities():
             if vehicle is self.highway.vehicle:
                 continue
+            if hasattr(vehicle, "riskdrive_rear_end_actor"):
+                continue
             lane = self.highway.road.network.get_lane(vehicle.lane_index)
             longitudinal, _lateral = lane.local_coordinates(vehicle.position)
             vehicle.heading = lane.heading_at(longitudinal)
@@ -690,6 +692,8 @@ class RiskDriveWrapper(gym.Wrapper):
         ).to_dict()
         if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
             info["hazard_event"] = self.highway.dynamic_hazard_context()
+        if bool(getattr(self.highway, "rear_end_event_enabled", False)):
+            info["rear_end_event"] = self.highway.rear_end_event_context()
         active_variant = getattr(
             self.highway,
             "active_scenario_variant",
@@ -716,6 +720,7 @@ class RiskDriveWrapper(gym.Wrapper):
     ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         elapsed_before_step = self.episode_metrics.steps / self.policy_frequency
         self.highway.activate_pending_hazard(elapsed_before_step)
+        self.highway.update_rear_end_event(elapsed_before_step)
         requested_action = int(action)
         effective_action, shield_reason = self._apply_optional_guards(
             requested_action
@@ -723,6 +728,9 @@ class RiskDriveWrapper(gym.Wrapper):
         processed_action, control_info = self._process_action(effective_action)
         observation, _native_reward, terminated, truncated, info = self.env.step(
             processed_action
+        )
+        self.highway.update_rear_end_event(
+            (self.episode_metrics.steps + 1) / self.policy_frequency
         )
         if self._lane_change_cooldown_remaining > 0:
             self._lane_change_cooldown_remaining -= 1
@@ -957,12 +965,42 @@ class RiskDriveWrapper(gym.Wrapper):
         metrics.hard_brakes += int(hard_braking)
         metrics.collision = metrics.collision or collision
 
+        rear_end_context = self.highway.rear_end_event_context()
+        if bool(rear_end_context["enabled"]):
+            metrics.rear_end_event_triggered = (
+                metrics.rear_end_event_triggered
+                or rear_end_context["triggered_at_s"] is not None
+            )
+            metrics.rear_end_npc_collision = (
+                metrics.rear_end_npc_collision
+                or bool(rear_end_context["npc_collision"])
+            )
+            metrics.rear_end_ego_involved = (
+                metrics.rear_end_ego_involved
+                or bool(rear_end_context["ego_involved"])
+            )
+            proactive_response = (
+                requested_action == self._action_indexes()["SLOWER"]
+                or bool(control_info["lane_change_request_accepted"])
+            )
+            ego_distance = rear_end_context["ego_distance_m"]
+            if (
+                metrics.rear_end_event_triggered
+                and metrics.rear_end_first_response_distance_m is None
+                and proactive_response
+                and isinstance(ego_distance, float)
+                and ego_distance > 0.0
+            ):
+                metrics.rear_end_first_response_distance_m = ego_distance
+
         info = dict(info)
         info["riskdrive"] = serializable_state(current)
         info["road_context"] = self.highway.road_context(current.x)
         info["hazard_context"] = hazard.to_dict()
         if bool(getattr(self.highway, "dynamic_hazard_enabled", False)):
             info["hazard_event"] = self.highway.dynamic_hazard_context()
+        if bool(rear_end_context["enabled"]):
+            info["rear_end_event"] = rear_end_context
         active_variant = getattr(
             self.highway,
             "active_scenario_variant",
@@ -1026,6 +1064,16 @@ class RiskDriveWrapper(gym.Wrapper):
                 episode_metrics["scenario_variant"] = active_variant
             if active_flow_variant is not None:
                 episode_metrics["flow_variant"] = active_flow_variant
+            if bool(rear_end_context["enabled"]):
+                episode_metrics["rear_end_event_mode"] = rear_end_context[
+                    "mode"
+                ]
+                episode_metrics["rear_end_event_phase"] = rear_end_context[
+                    "phase"
+                ]
+                episode_metrics["rear_end_event_lane"] = rear_end_context[
+                    "lane"
+                ]
             info["episode_metrics"] = episode_metrics
 
         self._previous_state = current

@@ -203,6 +203,86 @@ class HazardAwareIDMVehicle(IDMVehicle):
             self.enable_lane_change = lane_change_enabled
 
 
+class RearEndLeaderVehicle(IDMVehicle):
+    """Lead actor that performs a seeded hard-braking maneuver."""
+
+    EMERGENCY_DECELERATION_MPS2 = 8.0
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self.enable_lane_change = False
+        self.riskdrive_rear_end_actor = "leader"
+        self.riskdrive_hard_braking = False
+
+    def begin_hard_braking(self) -> None:
+        self.riskdrive_hard_braking = True
+
+    def act(self, action: dict | str | None = None) -> None:
+        del action
+        if not self.riskdrive_hard_braking:
+            super().act()
+            return
+        steering = self.steering_control(self.lane_index)
+        Vehicle.act(
+            self,
+            {
+                "steering": steering,
+                "acceleration": -self.EMERGENCY_DECELERATION_MPS2,
+            },
+        )
+
+
+class RearEndFollowerVehicle(IDMVehicle):
+    """Follower with a configurable period of delayed braking response."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self.enable_lane_change = False
+        self.riskdrive_rear_end_actor = "follower"
+        self.riskdrive_reaction_delay_s = 0.0
+        self.riskdrive_post_delay_deceleration_mps2: float | None = None
+
+    def begin_delayed_response(
+        self,
+        delay_seconds: float,
+        *,
+        post_delay_deceleration_mps2: float | None = None,
+    ) -> None:
+        self.riskdrive_reaction_delay_s = max(delay_seconds, 0.0)
+        self.riskdrive_post_delay_deceleration_mps2 = (
+            post_delay_deceleration_mps2
+        )
+
+    def act(self, action: dict | str | None = None) -> None:
+        del action
+        steering = self.steering_control(self.lane_index)
+        if self.riskdrive_reaction_delay_s > 0.0:
+            self.riskdrive_reaction_delay_s = max(
+                self.riskdrive_reaction_delay_s - 1.0 / 15.0,
+                0.0,
+            )
+            Vehicle.act(
+                self,
+                {
+                    "steering": steering,
+                    "acceleration": 0.0,
+                },
+            )
+            return
+        if self.riskdrive_post_delay_deceleration_mps2 is None:
+            super().act()
+            return
+        Vehicle.act(
+            self,
+            {
+                "steering": steering,
+                "acceleration": (
+                    -self.riskdrive_post_delay_deceleration_mps2
+                ),
+            },
+        )
+
+
 def _visual_line_type(marking: BoundaryType) -> int:
     if marking in {
         BoundaryType.NONE,
@@ -231,6 +311,10 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 "hazard_warmup_seconds": (0.0, 0.0),
                 "hazard_recovery_seconds": 0.0,
                 "hazard_sensor_range_m": None,
+                "rear_end_risk": False,
+                "rear_end_trigger_seconds": (0.0, 0.0),
+                "rear_end_collision_probability": 0.0,
+                "rear_end_near_miss_probability": 0.0,
                 "speed_limit": 30.0,
             }
         )
@@ -305,6 +389,62 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.hazard_spawn_delays = 0
         self.hazard_initial_distance_m: float | None = None
         self.hazard_blocked_lanes: list[int] = []
+        self.rear_end_event_enabled = bool(
+            self.config.get("rear_end_risk", False)
+        )
+        self.rear_end_event_mode: str | None = None
+        self.rear_end_event_lane: int | None = None
+        self.rear_end_trigger_time_s: float | None = None
+        self.rear_end_triggered_at_s: float | None = None
+        self.rear_end_reaction_delay_s = 0.0
+        self.rear_end_leader_distance_m = 0.0
+        self.rear_end_initial_gap_m = 0.0
+        self.rear_end_phase = "disabled"
+        self.rear_end_leader: RearEndLeaderVehicle | None = None
+        self.rear_end_follower: RearEndFollowerVehicle | None = None
+        if self.rear_end_event_enabled:
+            collision_probability = float(
+                self.config.get("rear_end_collision_probability", 0.0)
+            )
+            near_miss_probability = float(
+                self.config.get("rear_end_near_miss_probability", 0.0)
+            )
+            draw = float(self.np_random.random())
+            if draw < collision_probability:
+                self.rear_end_event_mode = "collision"
+                self.rear_end_reaction_delay_s = float(
+                    self.np_random.uniform(1.2, 1.8)
+                )
+                self.rear_end_initial_gap_m = float(
+                    self.np_random.uniform(13.0, 17.0)
+                )
+            elif draw < collision_probability + near_miss_probability:
+                self.rear_end_event_mode = "near_miss"
+                self.rear_end_reaction_delay_s = float(
+                    self.np_random.uniform(0.0, 0.10)
+                )
+                self.rear_end_initial_gap_m = float(
+                    self.np_random.uniform(35.0, 45.0)
+                )
+            else:
+                self.rear_end_event_mode = "no_event"
+                self.rear_end_initial_gap_m = float(
+                    self.np_random.uniform(24.0, 35.0)
+                )
+            trigger_min, trigger_max = self.config.get(
+                "rear_end_trigger_seconds",
+                (0.0, 0.0),
+            )
+            self.rear_end_trigger_time_s = float(
+                self.np_random.uniform(trigger_min, trigger_max)
+            )
+            self.rear_end_event_lane = int(
+                self.np_random.integers(int(self.config["lanes_count"]))
+            )
+            self.rear_end_leader_distance_m = float(
+                self.np_random.uniform(120.0, 180.0)
+            )
+            self.rear_end_phase = "monitoring"
         super()._reset()
 
     def _hazard_spawn_is_clear(
@@ -413,6 +553,92 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             }
         )
 
+    def update_rear_end_event(self, elapsed_seconds: float) -> None:
+        """Advance the seeded front-vehicle risk event without leaking it to policy."""
+
+        if not self.rear_end_event_enabled:
+            return
+        if self.rear_end_phase == "monitoring":
+            assert self.rear_end_trigger_time_s is not None
+            if elapsed_seconds < self.rear_end_trigger_time_s:
+                return
+            if self.rear_end_event_mode == "no_event":
+                self.rear_end_phase = "no_event"
+                return
+            assert self.rear_end_leader is not None
+            assert self.rear_end_follower is not None
+            self.rear_end_leader.begin_hard_braking()
+            self.rear_end_follower.begin_delayed_response(
+                self.rear_end_reaction_delay_s,
+                post_delay_deceleration_mps2=(
+                    RearEndLeaderVehicle.EMERGENCY_DECELERATION_MPS2
+                    if self.rear_end_event_mode == "near_miss"
+                    else None
+                ),
+            )
+            self.rear_end_triggered_at_s = elapsed_seconds
+            self.rear_end_phase = "active"
+        if self.rear_end_phase != "active":
+            return
+        if self._rear_end_pair_collided():
+            self.rear_end_phase = "collision"
+        elif (
+            self.rear_end_event_mode == "near_miss"
+            and self.rear_end_triggered_at_s is not None
+            and elapsed_seconds - self.rear_end_triggered_at_s >= 4.0
+        ):
+            self.rear_end_phase = "near_miss"
+
+    def _rear_end_pair_collided(self) -> bool:
+        if self.rear_end_leader is None or self.rear_end_follower is None:
+            return False
+        return bool(
+            self.rear_end_leader.crashed
+            and self.rear_end_follower.crashed
+            and self.rear_end_leader._is_colliding(
+                self.rear_end_follower,
+                0.0,
+            )[0]
+        )
+
+    def _ego_collided_with_rear_end_actor(self) -> bool:
+        if not bool(getattr(self.vehicle, "crashed", False)):
+            return False
+        return any(
+            actor is not None
+            and bool(self.vehicle._is_colliding(actor, 0.0)[0])
+            for actor in (self.rear_end_leader, self.rear_end_follower)
+        )
+
+    def rear_end_event_context(self) -> dict[str, object]:
+        """Return JSON-ready event telemetry; it is not part of policy observation."""
+
+        pair_gap_m = None
+        ego_distance_m = None
+        if self.rear_end_leader is not None and self.rear_end_follower is not None:
+            pair_gap_m = float(
+                self.rear_end_leader.position[0]
+                - self.rear_end_follower.position[0]
+            )
+            ego_distance_m = float(
+                self.rear_end_follower.position[0] - self.vehicle.position[0]
+            )
+        return {
+            "enabled": self.rear_end_event_enabled,
+            "phase": self.rear_end_phase,
+            "mode": self.rear_end_event_mode,
+            "lane": self.rear_end_event_lane,
+            "trigger_time_s": self.rear_end_trigger_time_s,
+            "triggered_at_s": self.rear_end_triggered_at_s,
+            "reaction_delay_s": self.rear_end_reaction_delay_s,
+            "initial_leader_distance_m": self.rear_end_leader_distance_m,
+            "initial_pair_gap_m": self.rear_end_initial_gap_m,
+            "pair_gap_m": pair_gap_m,
+            "ego_distance_m": ego_distance_m,
+            "npc_collision": self._rear_end_pair_collided(),
+            "ego_involved": self._ego_collided_with_rear_end_actor(),
+        }
+
     @property
     def road_profile(self) -> RoadProfile:
         profile_name = str(self.config["road_profile"])
@@ -496,11 +722,16 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.controlled_vehicles.append(vehicle)
             self.road.vehicles.append(vehicle)
 
+            rear_end_actor_count = 0
+            if self.rear_end_event_enabled:
+                self._create_rear_end_pair()
+                rear_end_actor_count = 2
+
             if self.dynamic_hazard_enabled and self.pending_hazard_profile is None:
                 self._create_hazards()
                 hazard_created_before_traffic = True
 
-            for _ in range(others):
+            for _ in range(max(others - rear_end_actor_count, 0)):
                 for _attempt in range(25):
                     other = other_vehicles_type.create_random(
                         self.road,
@@ -515,6 +746,32 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
 
         if not hazard_created_before_traffic:
             self._create_hazards()
+
+    def _create_rear_end_pair(self) -> None:
+        assert self.rear_end_event_lane is not None
+        ego_x = float(self.vehicle.position[0])
+        lane_index = ("s0", "s1", self.rear_end_event_lane)
+        lane = self.road.network.get_lane(lane_index)
+        leader_x = ego_x + self.rear_end_leader_distance_m
+        follower_x = leader_x - self.rear_end_initial_gap_m
+        speed = float(self.np_random.uniform(23.0, 26.0))
+        leader = RearEndLeaderVehicle(
+            self.road,
+            lane.position(leader_x, 0.0),
+            lane.heading_at(leader_x),
+            speed,
+        )
+        follower = RearEndFollowerVehicle(
+            self.road,
+            lane.position(follower_x, 0.0),
+            lane.heading_at(follower_x),
+            speed,
+        )
+        leader.target_speed = speed
+        follower.target_speed = speed
+        self.rear_end_leader = leader
+        self.rear_end_follower = follower
+        self.road.vehicles.extend((leader, follower))
 
     def _vehicle_overlaps_hazard(
         self,

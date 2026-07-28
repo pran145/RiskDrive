@@ -56,6 +56,7 @@ def test_dashboard_hides_individual_hazard_scenarios_without_deleting_them() -> 
         "same_direction_flow",
         "flow_challenge",
         "hazard_mixed",
+        "rear_end_risk",
     )
     hidden = {
         "hazard_broken_avoidance",

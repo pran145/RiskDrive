@@ -258,6 +258,17 @@ python -m riskdrive.train \
   --run-name hazard_flow_seed47
 ```
 
+### Evaluate random front-vehicle rear-end risk
+
+`rear_end_risk` adds one seeded pair of actors 100–180 m ahead of the ego.
+Between 5 and 12 seconds, the leader may brake while the follower has either a
+long collision-producing delay, a short near-miss response, or no event at all.
+The event lane, timing, gap, distance, and outcome vary by seed. The learned ego
+receives no privileged outcome flag: it must use the normal kinematics
+observation to recognize shrinking gaps, hard braking, and a developing
+lane blockage. Episode telemetry records the NPC collision, ego involvement,
+and the ego's first braking or accepted lane-change response distance.
+
 ## Evaluate a learned model
 
 ```bash

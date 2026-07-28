@@ -44,6 +44,10 @@ class EpisodeMetrics:
     emergency_hazard_escapes: int = 0
     hazard_collision: bool = False
     hazard_objective_completed: bool = False
+    rear_end_event_triggered: bool = False
+    rear_end_npc_collision: bool = False
+    rear_end_ego_involved: bool = False
+    rear_end_first_response_distance_m: float | None = None
     near_collisions: int = 0
     hard_brakes: int = 0
     collision: bool = False
@@ -92,6 +96,12 @@ class EpisodeMetrics:
             "emergency_hazard_escapes": self.emergency_hazard_escapes,
             "hazard_collision": self.hazard_collision,
             "hazard_objective_completed": self.hazard_objective_completed,
+            "rear_end_event_triggered": self.rear_end_event_triggered,
+            "rear_end_npc_collision": self.rear_end_npc_collision,
+            "rear_end_ego_involved": self.rear_end_ego_involved,
+            "rear_end_first_response_distance_m": (
+                self.rear_end_first_response_distance_m
+            ),
             "near_collisions": self.near_collisions,
             "hard_brakes": self.hard_brakes,
             "collision": self.collision,

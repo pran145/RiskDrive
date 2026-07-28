@@ -444,6 +444,31 @@ if run:
             "Emergency hazard escapes",
             metrics["emergency_hazard_escapes"],
         )
+        if "rear_end_event_mode" in metrics:
+            st.metric(
+                "Rear-end event",
+                metrics["rear_end_event_mode"].replace("_", " ").title(),
+            )
+            st.metric(
+                "Event lane",
+                metrics["rear_end_event_lane"],
+            )
+            st.metric(
+                "NPC rear-end collision",
+                "Yes" if metrics["rear_end_npc_collision"] else "No",
+            )
+            st.metric(
+                "Ego involved",
+                "Yes" if metrics["rear_end_ego_involved"] else "No",
+            )
+            response_distance = metrics.get(
+                "rear_end_first_response_distance_m"
+            )
+            if response_distance is not None:
+                st.metric(
+                    "First risk response",
+                    f"{response_distance:.0f} m",
+                )
         st.caption(
             "A guard intervention means the runtime rejected or replaced a requested action."
         )
