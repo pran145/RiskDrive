@@ -113,7 +113,9 @@ class TrafficScenario:
     hazard_sensor_range_m: float | None = None
     rear_end_risk: bool = False
     rear_end_additive_actors: bool = False
+    rear_end_flow_integrated: bool = False
     rear_end_trigger_seconds: tuple[float, float] = (0.0, 0.0)
+    rear_end_distance_range_m: tuple[float, float] = (260.0, 320.0)
     rear_end_collision_probability: float = 0.0
     rear_end_near_miss_probability: float = 0.0
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
@@ -213,7 +215,7 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         duration_seconds=45,
         initial_lane_id=1,
         traffic_speed_range_mps=(22.0, 28.0),
-        road_profile="mixed_markings",
+        road_profile="all_broken",
         flow_variants=(
             "flow_easy",
             "flow_light",
@@ -223,16 +225,17 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         ),
         hazard_sensor_range_m=320.0,
         rear_end_risk=True,
-        rear_end_additive_actors=True,
-        rear_end_trigger_seconds=(1.5, 3.0),
+        rear_end_flow_integrated=True,
+        rear_end_trigger_seconds=(3.0, 6.0),
+        rear_end_distance_range_m=(160.0, 220.0),
         rear_end_collision_probability=1.0,
         rear_end_near_miss_probability=0.0,
         other_vehicles_type=(
             "riskdrive.road_environment.HazardAwareIDMVehicle"
         ),
         description=(
-            "A full same-direction flow remains active while two additional "
-            "NPCs collide ahead and become a wreck for all traffic to avoid."
+            "Two vehicles from a normal same-direction flow suddenly collide "
+            "ahead and become a wreck for approaching traffic to avoid."
         ),
     ),
     "dense": TrafficScenario(
@@ -479,7 +482,9 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "hazard_sensor_range_m": scenario.hazard_sensor_range_m,
         "rear_end_risk": scenario.rear_end_risk,
         "rear_end_additive_actors": scenario.rear_end_additive_actors,
+        "rear_end_flow_integrated": scenario.rear_end_flow_integrated,
         "rear_end_trigger_seconds": scenario.rear_end_trigger_seconds,
+        "rear_end_distance_range_m": scenario.rear_end_distance_range_m,
         "rear_end_collision_probability": (
             scenario.rear_end_collision_probability
         ),

@@ -25,8 +25,11 @@ def test_rear_end_flow_is_the_only_dashboard_rear_end_scenario() -> None:
     scenario = TRAFFIC_SCENARIOS["rear_end_flow"]
 
     assert scenario.rear_end_risk is True
-    assert scenario.rear_end_additive_actors is True
-    assert scenario.road_profile == "mixed_markings"
+    assert scenario.rear_end_additive_actors is False
+    assert scenario.rear_end_flow_integrated is True
+    assert scenario.rear_end_trigger_seconds == (3.0, 6.0)
+    assert scenario.rear_end_distance_range_m == (160.0, 220.0)
+    assert scenario.road_profile == "all_broken"
     assert scenario.flow_variants == (
         "flow_easy",
         "flow_light",
@@ -37,7 +40,7 @@ def test_rear_end_flow_is_the_only_dashboard_rear_end_scenario() -> None:
     assert DASHBOARD_SCENARIOS.count("rear_end_flow") == 1
 
 
-def test_rear_end_flow_keeps_full_flow_and_adds_two_crash_actors() -> None:
+def test_rear_end_flow_uses_two_normal_flow_slots_as_crash_actors() -> None:
     scenario = TRAFFIC_SCENARIOS["rear_end_flow"]
     env = make_env("rear_end_flow")
     seen_flows: set[str] = set()
@@ -54,16 +57,60 @@ def test_rear_end_flow_keeps_full_flow_and_adds_two_crash_actors() -> None:
             ]
 
             assert len(actors) == 2
-            assert len(env.highway.road.vehicles) == flow.vehicles_count + 3
+            assert len(env.highway.road.vehicles) == flow.vehicles_count + 1
+            assert all(getattr(actor, "color", None) is None for actor in actors)
             assert (
                 env.highway.config["other_vehicles_type"]
                 == "riskdrive.road_environment.HazardAwareIDMVehicle"
             )
-            assert env.highway.road_profile.name == "mixed_markings"
+            assert env.highway.road_profile.name == "all_broken"
 
         assert seen_flows == set(scenario.flow_variants)
     finally:
         env.close()
+
+
+def test_integrated_flow_crash_becomes_a_hazard_at_impact() -> None:
+    env = make_env("rear_end_flow")
+    try:
+        _observation, info = env.reset(seed=2)
+        idle = env.highway.action_type.actions_indexes["IDLE"]
+
+        for _step in range(150):
+            _observation, _reward, terminated, truncated, info = env.step(idle)
+            event = info["rear_end_event"]
+            if event["phase"] == "post_impact":
+                break
+            assert not (terminated or truncated)
+
+        assert event["phase"] == "post_impact"
+        assert event["npc_collision"] is True
+        assert event["wreck_active"] is True
+        assert event["settled_at_s"] is None
+        assert info["hazard_context"]["detected"] is True
+        assert info["hazard_context"]["kind"] == "debris"
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("seed", (0, 1, 6))
+def test_integrated_flow_policy_changes_lane_around_same_lane_crash(
+    seed: int,
+) -> None:
+    result, _frames = run_episode(
+        HazardAwareRuleBasedPolicy(),
+        scenario="rear_end_flow",
+        reward_profile="safety_v2",
+        seed=seed,
+        safety_shield=True,
+        necessary_lane_changes_only=True,
+    )
+
+    assert result.metrics["rear_end_event_lane"] == 1
+    assert result.metrics["rear_end_npc_collision"] is True
+    assert result.metrics["rear_end_ego_involved"] is False
+    assert result.metrics["collision"] is False
+    assert result.metrics["lane_changes"] >= 1
 
 
 def test_rear_end_layout_is_seeded_and_variable() -> None:

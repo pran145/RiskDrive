@@ -381,7 +381,9 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 "hazard_sensor_range_m": None,
                 "rear_end_risk": False,
                 "rear_end_additive_actors": False,
+                "rear_end_flow_integrated": False,
                 "rear_end_trigger_seconds": (0.0, 0.0),
+                "rear_end_distance_range_m": (260.0, 320.0),
                 "rear_end_collision_probability": 0.0,
                 "rear_end_near_miss_probability": 0.0,
                 "speed_limit": 30.0,
@@ -461,6 +463,9 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.rear_end_event_enabled = bool(
             self.config.get("rear_end_risk", False)
         )
+        self.rear_end_flow_integrated = bool(
+            self.config.get("rear_end_flow_integrated", False)
+        )
         self.rear_end_event_mode: str | None = None
         self.rear_end_event_lane: int | None = None
         self.rear_end_trigger_time_s: float | None = None
@@ -514,8 +519,12 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.rear_end_event_lane = int(
                 self.np_random.integers(int(self.config["lanes_count"]))
             )
+            distance_min, distance_max = self.config.get(
+                "rear_end_distance_range_m",
+                (260.0, 320.0),
+            )
             self.rear_end_leader_distance_m = float(
-                self.np_random.uniform(260.0, 320.0)
+                self.np_random.uniform(distance_min, distance_max)
             )
             self.rear_end_phase = "monitoring"
         super()._reset()
@@ -654,6 +663,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         if self.rear_end_phase == "post_impact":
             assert self.rear_end_leader is not None
             assert self.rear_end_follower is not None
+            if self.rear_end_flow_integrated:
+                self._refresh_rear_end_wreck()
             if max(
                 float(self.rear_end_leader.speed),
                 float(self.rear_end_follower.speed),
@@ -674,6 +685,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             )
             self.rear_end_leader.begin_post_impact(shared_speed)
             self.rear_end_follower.begin_post_impact(shared_speed)
+            if self.rear_end_flow_integrated:
+                self._refresh_rear_end_wreck()
             self.rear_end_impact_at_s = elapsed_seconds
             self.rear_end_phase = "post_impact"
         elif (
@@ -700,11 +713,19 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
 
     def _register_rear_end_wreck(self) -> None:
         if (
-            self.rear_end_wreck is not None
-            or self.rear_end_leader is None
+            self.rear_end_leader is None
             or self.rear_end_follower is None
         ):
             return
+        wreck = self._refresh_rear_end_wreck()
+        for actor in (self.rear_end_leader, self.rear_end_follower):
+            actor.mark_as_wreck(wreck)
+
+    def _refresh_rear_end_wreck(self) -> RoadHazard:
+        """Track the two crashed flow vehicles as one dynamic road hazard."""
+
+        assert self.rear_end_leader is not None
+        assert self.rear_end_follower is not None
         actors = (self.rear_end_leader, self.rear_end_follower)
         half_length = max(float(actor.LENGTH) for actor in actors) / 2.0
         wreck = RoadHazard(
@@ -720,9 +741,15 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             confidence=1.0,
         )
         self.rear_end_wreck = wreck
-        self.hazard_field = HazardField((*self.hazard_field.hazards, wreck))
+        other_hazards = tuple(
+            hazard
+            for hazard in self.hazard_field.hazards
+            if hazard.identifier != wreck.identifier
+        )
+        self.hazard_field = HazardField((*other_hazards, wreck))
         for actor in actors:
-            actor.mark_as_wreck(wreck)
+            actor.riskdrive_hazard = wreck
+        return wreck
 
     def _ego_collided_with_rear_end_actor(self) -> bool:
         if not bool(getattr(self.vehicle, "crashed", False)):
@@ -861,6 +888,8 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             rear_end_actor_count = 0
             if self.rear_end_event_enabled:
                 self._create_rear_end_pair()
+                # Integrated actors consume two ordinary Flow vehicle slots;
+                # legacy additive scenarios may explicitly place them on top.
                 rear_end_actor_count = (
                     0
                     if bool(self.config.get("rear_end_additive_actors", False))
@@ -909,8 +938,9 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         )
         leader.target_speed = speed
         follower.target_speed = speed
-        leader.color = (85, 160, 235)
-        follower.color = (235, 190, 70)
+        if not self.rear_end_flow_integrated:
+            leader.color = (85, 160, 235)
+            follower.color = (235, 190, 70)
         self.rear_end_leader = leader
         self.rear_end_follower = follower
         self.road.vehicles.extend((leader, follower))
