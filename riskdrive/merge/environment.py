@@ -1,0 +1,236 @@
+"""Standalone traffic-only environment for the future merge learner."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+from highway_env.envs.common.abstract import AbstractEnv
+from highway_env.road.road import Road
+from highway_env.vehicle.behavior import IDMVehicle
+from highway_env.vehicle.kinematics import Vehicle
+
+from riskdrive.merge.geometry import MergeRoadSpec, build_merge_road_network
+from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS, MergeTrafficLevel
+
+
+class MergeTrafficEnv(AbstractEnv):
+    """Place an untrained ego on a ramp beside forward mainline traffic.
+
+    This environment intentionally has no learning reward yet. It exists to
+    validate road topology and surrounding flow before observations, safety
+    rules, rewards, or a new training pipeline are added.
+    """
+
+    @classmethod
+    def default_config(cls) -> dict[str, Any]:
+        config = super().default_config()
+        config.update(
+            {
+                "observation": {
+                    "type": "Kinematics",
+                    "vehicles_count": 15,
+                    "features": ["presence", "x", "y", "vx", "vy"],
+                    "absolute": False,
+                    "normalize": True,
+                },
+                "action": {
+                    "type": "DiscreteMetaAction",
+                },
+                "traffic_level": "merge_easy",
+                "duration": 30,
+                "simulation_frequency": 15,
+                "policy_frequency": 5,
+                "ego_initial_longitudinal_m": 25.0,
+                "ego_initial_speed_mps": 12.0,
+                "screen_width": 1_000,
+                "screen_height": 320,
+                "centering_position": [0.35, 0.62],
+                "scaling": 4.5,
+                "show_trajectories": False,
+                "offroad_terminal": True,
+            }
+        )
+        return config
+
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        render_mode: str | None = None,
+    ) -> None:
+        self.road_spec = MergeRoadSpec()
+        self.active_traffic_level: MergeTrafficLevel | None = None
+        super().__init__(config=config, render_mode=render_mode)
+
+    def _reset(self) -> None:
+        self._create_road()
+        self._create_vehicles()
+
+    def _create_road(self) -> None:
+        self.road = Road(
+            network=build_merge_road_network(self.road_spec),
+            np_random=self.np_random,
+            record_history=bool(self.config["show_trajectories"]),
+        )
+
+    def _create_vehicles(self) -> None:
+        level_name = str(self.config["traffic_level"])
+        try:
+            level = MERGE_TRAFFIC_LEVELS[level_name]
+        except KeyError as error:
+            options = ", ".join(MERGE_TRAFFIC_LEVELS)
+            raise ValueError(
+                f"Unknown merge traffic level {level_name!r}; choose {options}."
+            ) from error
+        self.active_traffic_level = level
+
+        initial_ego = Vehicle.make_on_lane(
+            self.road,
+            ("ramp_start", "shared_start", 0),
+            longitudinal=float(self.config["ego_initial_longitudinal_m"]),
+            speed=float(self.config["ego_initial_speed_mps"]),
+        )
+        ego = self.action_type.vehicle_class(
+            self.road,
+            initial_ego.position,
+            initial_ego.heading,
+            initial_ego.speed,
+        )
+        ego.plan_route_to("road_end")
+        self.controlled_vehicles = [ego]
+        self.road.vehicles.append(ego)
+
+        lane_rotation = int(self.np_random.integers(self.road_spec.highway_lanes))
+        for index in range(level.npc_count):
+            group = index // self.road_spec.highway_lanes
+            lane_id = (
+                index + lane_rotation
+            ) % self.road_spec.highway_lanes
+            global_x = (
+                self.road_spec.highway_start_x_m
+                + 80.0
+                + group * level.longitudinal_spacing_m
+                + lane_id * 9.0
+            )
+            lane_index, longitudinal = self._mainline_lane_at(
+                global_x,
+                lane_id,
+            )
+            speed = float(
+                self.np_random.uniform(
+                    level.speed_range_mps[0],
+                    level.speed_range_mps[1],
+                )
+            )
+            vehicle = IDMVehicle.make_on_lane(
+                self.road,
+                lane_index,
+                longitudinal=longitudinal,
+                speed=speed,
+            )
+            vehicle.target_speed = speed
+            vehicle.plan_route_to("road_end")
+            vehicle.randomize_behavior()
+            vehicle.riskdrive_merge_flow = True
+            vehicle.riskdrive_merge_slot = index
+            self.road.vehicles.append(vehicle)
+
+    def _mainline_lane_at(
+        self,
+        global_x_m: float,
+        lane_id: int,
+    ) -> tuple[tuple[str, str, int], float]:
+        sections = (
+            (
+                self.road_spec.highway_start_x_m,
+                self.road_spec.shared_road_start_m,
+                "main_start",
+                "shared_start",
+            ),
+            (
+                self.road_spec.shared_road_start_m,
+                self.road_spec.merge_window_start_m,
+                "shared_start",
+                "merge_start",
+            ),
+            (
+                self.road_spec.merge_window_start_m,
+                self.road_spec.merge_window_end_m,
+                "merge_start",
+                "merge_end",
+            ),
+            (
+                self.road_spec.merge_window_end_m,
+                self.road_spec.taper_end_m,
+                "merge_end",
+                "taper_end",
+            ),
+            (
+                self.road_spec.taper_end_m,
+                self.road_spec.road_end_m,
+                "taper_end",
+                "road_end",
+            ),
+        )
+        for start_m, end_m, start_node, end_node in sections:
+            if start_m <= global_x_m < end_m:
+                return (
+                    (start_node, end_node, lane_id),
+                    global_x_m - start_m,
+                )
+        raise ValueError(f"Mainline spawn position {global_x_m} is off-road.")
+
+    def _ego_on_ramp(self) -> bool:
+        lane_index = self.vehicle.lane_index
+        return bool(
+            lane_index[0] == "ramp_start"
+            or int(lane_index[2]) == self.road_spec.ramp_lane_id
+        )
+
+    def _reward(self, action: int) -> float:
+        del action
+        return 0.0
+
+    def _is_terminated(self) -> bool:
+        return bool(
+            self.vehicle.crashed
+            or (
+                bool(self.config["offroad_terminal"])
+                and not self.vehicle.on_road
+            )
+        )
+
+    def _is_truncated(self) -> bool:
+        return self.time >= float(self.config["duration"])
+
+    def _info(self, obs: np.ndarray, action: int | None = None) -> dict:
+        info = super()._info(obs, action)
+        on_ramp = self._ego_on_ramp()
+        x_m = float(self.vehicle.position[0])
+        info.update(
+            {
+                "traffic_level": (
+                    self.active_traffic_level.name
+                    if self.active_traffic_level is not None
+                    else None
+                ),
+                "merge_zone": self.road_spec.zone_at(
+                    x_m,
+                    on_ramp=on_ramp,
+                ).value,
+                "on_ramp": on_ramp,
+                "merge_allowed": on_ramp
+                and self.road_spec.merge_allowed(x_m),
+                "distance_to_taper_end_m": (
+                    self.road_spec.distance_to_taper_end(x_m)
+                    if on_ramp
+                    else None
+                ),
+                "flow_vehicle_count": sum(
+                    bool(getattr(vehicle, "riskdrive_merge_flow", False))
+                    for vehicle in self.road.vehicles
+                ),
+                "training_reward_enabled": False,
+            }
+        )
+        return info

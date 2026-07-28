@@ -27,6 +27,7 @@ class MergeRoadSpec:
     lane_width_m: float = 4.0
     highway_lanes: int = 3
     ramp_lane_id: int = 3
+    highway_start_x_m: float = -500.0
     ramp_start_x_m: float = 0.0
     ramp_start_y_m: float = 16.0
     shared_road_start_m: float = 250.0
@@ -51,6 +52,8 @@ class MergeRoadSpec:
             for left, right in zip(boundaries, boundaries[1:], strict=False)
         ):
             raise ValueError("Merge road boundaries must be strictly increasing.")
+        if self.highway_start_x_m >= self.shared_road_start_m:
+            raise ValueError("The highway must begin before the shared road.")
         if self.highway_lanes != 3:
             raise ValueError("The first merge scenario requires three highway lanes.")
         if self.ramp_lane_id != self.highway_lanes:
@@ -169,7 +172,7 @@ def build_merge_road_network(
         network,
         start_node="main_start",
         end_node="shared_start",
-        start_x_m=spec.ramp_start_x_m,
+        start_x_m=spec.highway_start_x_m,
         end_x_m=spec.shared_road_start_m,
         spec=spec,
         include_ramp=False,

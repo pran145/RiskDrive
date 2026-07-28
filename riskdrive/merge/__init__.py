@@ -9,9 +9,17 @@ from riskdrive.merge.geometry import (
     MergeZone,
     build_merge_road_network,
 )
+from riskdrive.merge.traffic import (
+    MERGE_CURRICULUM_LEVELS,
+    MERGE_TRAFFIC_LEVELS,
+    MergeTrafficLevel,
+)
 
 __all__ = [
     "MergeRoadSpec",
+    "MergeTrafficLevel",
     "MergeZone",
+    "MERGE_CURRICULUM_LEVELS",
+    "MERGE_TRAFFIC_LEVELS",
     "build_merge_road_network",
 ]
