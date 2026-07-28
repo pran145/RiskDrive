@@ -13,7 +13,7 @@ def main() -> None:
         observation, info = env.reset(seed=123)
         print("Observation shape:", observation.shape)
         print("Initial telemetry:", info["riskdrive"])
-        for step in range(25):
+        for _step in range(25):
             action = policy.action(observation, env)
             observation, reward, terminated, truncated, info = env.step(action)
             if terminated or truncated:
@@ -27,4 +27,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

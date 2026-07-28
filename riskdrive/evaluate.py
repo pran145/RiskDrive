@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from riskdrive.agents import RuleBasedPolicy, SB3Policy
-from riskdrive.config import REWARD_PROFILES, TRAFFIC_SCENARIOS
+from riskdrive.config import OBSERVATION_MODES, REWARD_PROFILES, TRAFFIC_SCENARIOS
 from riskdrive.evaluation import evaluate_policy, save_results, summarize
 
 
@@ -28,6 +28,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--seed-start", type=int, default=10_000)
     parser.add_argument(
+        "--observation-mode",
+        choices=("auto", *OBSERVATION_MODES),
+        default="auto",
+        help="Auto detects lane-safety models from their saved observation space.",
+    )
+    parser.add_argument(
+        "--safety-shield",
+        action="store_true",
+        help="Evaluate with runtime emergency-braking and lane-change guards.",
+    )
+    parser.add_argument("--target-success-rate", type=float, default=0.95)
+    parser.add_argument(
         "--output",
         type=Path,
         default=Path("artifacts/evaluations/evaluation"),
@@ -40,6 +52,8 @@ def main() -> None:
     args = parse_args()
     if args.episodes < 1:
         raise SystemExit("--episodes must be at least 1")
+    if not 0 <= args.target_success_rate <= 1:
+        raise SystemExit("--target-success-rate must be between 0 and 1")
     if args.agent == "model":
         if args.model is None:
             raise SystemExit("--model is required when --agent=model")
@@ -54,19 +68,31 @@ def main() -> None:
         scenario=args.scenario,
         reward_profile=args.profile,
         seeds=seeds,
+        observation_mode=args.observation_mode,
+        safety_shield=args.safety_shield,
     )
+    summary = summarize(results)
+    qualification = {
+        "target_success_rate": args.target_success_rate,
+        "observed_target_achieved": summary["success_rate"]
+        >= args.target_success_rate,
+        "confidence_target_achieved": summary["success_rate_wilson_95_lower"]
+        >= args.target_success_rate,
+    }
     metadata = {
         "agent": args.agent,
         "model": str(args.model) if args.model else None,
         "reward_profile": args.profile,
         "seed_start": args.seed_start,
+        "observation_mode": args.observation_mode,
+        "safety_shield": args.safety_shield,
+        "qualification": qualification,
     }
     csv_path, json_path = save_results(results, args.output, metadata=metadata)
-    print(json.dumps(summarize(results), indent=2))
+    print(json.dumps({**summary, "qualification": qualification}, indent=2))
     print(f"Episode data: {csv_path}")
     print(f"Summary: {json_path}")
 
 
 if __name__ == "__main__":
     main()
-

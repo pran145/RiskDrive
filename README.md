@@ -20,6 +20,14 @@ signals, tunnels, or the safety supervisor. Evaluation detects this shape and
 automatically supplies the legacy observation while retaining the new action
 rules. Train a new checkpoint to use the road-aware `98`-value observation.
 
+The merged repository also includes
+[`selfdrivev2_seed45_best.zip`](artifacts/models/selfdrivev2_seed45_best.zip).
+It expects the branch's 19-value lane-safety observation and is selected
+automatically by both the evaluator and dashboard. Its manifest records the
+pre-merge flow-curriculum results; because the merged environment now applies
+the stricter signaling and road-marking controller, those historical numbers
+must not be presented as post-merge evaluation results.
+
 Its held-out dense-traffic evaluation used 100 scenarios beginning at seed
 10,000:
 
@@ -51,9 +59,13 @@ These are experimental simulation results, not real-world driving performance.
   verified same-direction escape lane when braking is insufficient.
 - A named 98-value observation containing the original 50 kinematics values
   plus 48 road-rule, adjacent-risk, signal, and safety-state values.
-- Aggressive, balanced, and cautious reward profiles.
+- A compatible 19-value lane-centric safety observation for imported v2 models.
+- Aggressive, balanced, cautious, and collision-dominant `safety_v2` rewards.
+- Five same-direction traffic scenarios and an 80%→95% curriculum.
 - Direct dense-traffic DQN training.
 - Five-stage curriculum DQN training with saved checkpoints.
+- Live roadside training visualization, loss/history CSV files, and PNG plots.
+- Held-out validation with best-checkpoint selection and Wilson intervals.
 - A transparent gap-based rule driver.
 - Seeded episode evaluation with collision, success, speed, completion time,
   near-collision, lane-change, unsafe-lane-change, and hard-braking metrics.
@@ -61,9 +73,10 @@ These are experimental simulation results, not real-world driving performance.
   different target speed.
 - A Streamlit replay and results dashboard.
 
-In HighwayEnv there is no fixed geographic destination. RiskDrive therefore
-defines **success** as surviving the configured episode horizon without a
-collision. This definition is used consistently by all agents.
+In HighwayEnv there is no fixed geographic destination. RiskDrive defines
+**success** as completing the configured horizon without a collision. The
+`safety_v2` profile additionally requires average speed to reach 70% of the
+scenario target, preventing a stopped vehicle from being counted as successful.
 
 ## Project structure
 
@@ -78,6 +91,8 @@ riskdrive/
   metrics.py      Safety and comfort measurement
   agents.py       DQN adapter and rule-based baseline
   train.py        Direct and curriculum DQN training
+  checkpointing.py  Held-out validation and best-checkpoint selection
+  visualization.py  Live/saved training plots and DQN loss history
   evaluation.py   Reusable seeded evaluation functions
   evaluate.py     Evaluation command-line interface
 dashboard/app.py  Interactive same-seed replay
@@ -128,41 +143,60 @@ Start with a small pipeline check before spending the full compute budget:
 ```bash
 python -m riskdrive.train \
   --mode direct \
-  --profile balanced \
-  --steps 5000
+  --scenario flow_easy \
+  --profile safety_v2 \
+  --observation-mode road_rules \
+  --steps 12000 \
+  --no-validation
 ```
 
-Direct dense-traffic training:
+Train a road-aware model and watch the roadside view, return, success,
+collision, safety-event, and DQN-loss plots:
 
 ```bash
 python -m riskdrive.train \
   --mode direct \
-  --profile balanced \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode road_rules \
   --steps 250000 \
-  --seed 42
+  --seed 42 \
+  --visualize
 ```
 
-Curriculum training:
+The monitor updates every 1,000 environment steps by default and writes
+history/loss CSV files plus progress/loss PNG files under
+`artifacts/training/`. Use `--visualization-update-steps`,
+`--visualization-window`, and `--loss-window` to tune it.
+
+Run the five-stage same-direction curriculum:
 
 ```bash
 python -m riskdrive.train \
   --mode curriculum \
-  --profile balanced \
-  --steps-per-level 50000 \
-  --promotion-episodes 20 \
-  --promotion-success-rate 0.80 \
-  --max-level-blocks 3 \
-  --seed 42
+  --curriculum-kind flow \
+  --profile safety_v2 \
+  --observation-mode road_rules \
+  --steps-per-level 200000 \
+  --promotion-episodes 100 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 45 \
+  --run-name road_rules_seed45 \
+  --save-replay-buffer \
+  --visualize
 ```
 
-Curriculum stages are `empty → light → moderate → dense → aggressive`.
-Checkpoints and a training manifest are saved under `artifacts/models/`.
-Each stage trains for one block and is evaluated on held-out seeds. It advances
-only after meeting the success threshold; otherwise it tries another block, up
-to `--max-level-blocks`, then stops and records the incomplete curriculum.
-Repeat training with `--profile aggressive` and `--profile cautious` to compare
-reward designs. Use multiple training seeds for final results; one seed is only
-a demonstration, not reliable evidence.
+The flow stages are `flow_easy → flow_light → flow_moderate →
+same_direction_flow → flow_challenge`, with promotion gates of 80%, 85%, 90%,
+93%, and 95%. Every block saves a checkpoint and held-out evaluation. A 95%
+observed rate is not a guarantee; inspect the Wilson lower confidence bound in
+the manifest before making a safety claim.
+
+Use `--observation-mode lane_safety` only for compatibility with the imported
+v2 architecture, or `kinematics` for legacy models. New work intended to learn
+markings, tunnel restrictions, signaling state, and emergency actions should
+use `road_rules`.
 
 ## Evaluate a learned model
 

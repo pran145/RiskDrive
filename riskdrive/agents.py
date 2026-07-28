@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from stable_baselines3 import DQN
 
+from riskdrive.config import LANE_SAFETY_OBSERVATION_SIZE
 from riskdrive.control import LaneChangeDirection
 from riskdrive.road_rules import can_cross
 
@@ -32,6 +33,17 @@ class SB3Policy:
     @property
     def uses_legacy_observation(self) -> bool:
         return self.expected_observation_shape == (10, 5)
+
+    @property
+    def observation_mode(self) -> str:
+        """Infer which environment observation a saved model expects."""
+
+        shape = self.expected_observation_shape
+        if shape == (LANE_SAFETY_OBSERVATION_SIZE,):
+            return "lane_safety"
+        if shape == (10, 5):
+            return "kinematics"
+        return "road_rules"
 
     def action(self, observation: Any, env: Any) -> int:
         del env

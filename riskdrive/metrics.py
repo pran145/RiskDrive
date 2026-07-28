@@ -32,6 +32,7 @@ class EpisodeMetrics:
     solid_line_requests: int = 0
     tunnel_lane_change_requests: int = 0
     safety_intervention_steps: int = 0
+    shield_interventions: int = 0
     emergency_brake_steps: int = 0
     emergency_steers: int = 0
     near_collisions: int = 0
@@ -43,13 +44,16 @@ class EpisodeMetrics:
         policy_frequency: float,
         *,
         horizon_completed: bool,
+        minimum_success_speed_mps: float = 0.0,
     ) -> dict[str, Any]:
         duration = self.steps / policy_frequency if policy_frequency else 0.0
+        average_speed = self.speed_sum / max(self.steps, 1)
+        speed_requirement_met = average_speed >= minimum_success_speed_mps
         return {
             "return": self.return_value,
             "steps": self.steps,
             "duration_seconds": duration,
-            "average_speed_mps": self.speed_sum / max(self.steps, 1),
+            "average_speed_mps": average_speed,
             "lane_changes": self.lane_changes,
             "unsafe_lane_changes": self.unsafe_lane_changes,
             "lane_change_requests": self.lane_change_requests,
@@ -58,13 +62,17 @@ class EpisodeMetrics:
             "solid_line_requests": self.solid_line_requests,
             "tunnel_lane_change_requests": self.tunnel_lane_change_requests,
             "safety_intervention_steps": self.safety_intervention_steps,
+            "shield_interventions": self.shield_interventions,
             "emergency_brake_steps": self.emergency_brake_steps,
             "emergency_steers": self.emergency_steers,
             "near_collisions": self.near_collisions,
             "hard_brakes": self.hard_brakes,
             "collision": self.collision,
             "horizon_completed": horizon_completed,
-            "success": horizon_completed and not self.collision,
+            "speed_requirement_met": speed_requirement_met,
+            "success": horizon_completed
+            and not self.collision
+            and speed_requirement_met,
         }
 
 

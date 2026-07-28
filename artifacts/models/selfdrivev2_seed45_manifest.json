@@ -1,0 +1,359 @@
+{
+  "mode": "curriculum",
+  "steps_per_level": 200000,
+  "total_steps": 1600000,
+  "max_total_steps": 5000000,
+  "budget_exhausted": false,
+  "model": "artifacts/models/selfdrivev2_seed45.zip",
+  "best_model": "artifacts/models/selfdrivev2_seed45_best.zip",
+  "resumed_from": null,
+  "completed_all_levels": true,
+  "target_success_rate": 0.95,
+  "observed_target_achieved": true,
+  "confidence_target_achieved": false,
+  "levels": [
+    {
+      "level": 0,
+      "scenario": "flow_easy",
+      "checkpoint": "artifacts/models/selfdrivev2_seed45_0_flow_easy.zip",
+      "promoted": true,
+      "target_success_rate": 0.8,
+      "training_steps": 200000,
+      "best_checkpoint": "artifacts/models/selfdrivev2_seed45_0_flow_easy_block1.zip",
+      "best_evaluation": {
+        "episodes": 100,
+        "scenario": "flow_easy",
+        "collision_rate": 0.0,
+        "success_rate": 1.0,
+        "success_rate_wilson_95_lower": 0.9630065017930143,
+        "success_rate_wilson_95_upper": 1.0,
+        "average_speed_mps": 25.00868657142195,
+        "average_speed_standard_error": 0.005903749209067544,
+        "average_completion_time_seconds": 40.0,
+        "near_collisions_per_episode": 0.0,
+        "lane_changes_per_episode": 0.49,
+        "unsafe_lane_changes_per_episode": 0.0,
+        "hard_brakes_per_episode": 0.0,
+        "shield_interventions_per_episode": 0.0,
+        "average_return": 48.98652187620682
+      },
+      "attempts": [
+        {
+          "block": 1,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_0_flow_easy_block1.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "flow_easy",
+            "collision_rate": 0.0,
+            "success_rate": 1.0,
+            "success_rate_wilson_95_lower": 0.9630065017930143,
+            "success_rate_wilson_95_upper": 1.0,
+            "average_speed_mps": 25.00868657142195,
+            "average_speed_standard_error": 0.005903749209067544,
+            "average_completion_time_seconds": 40.0,
+            "near_collisions_per_episode": 0.0,
+            "lane_changes_per_episode": 0.49,
+            "unsafe_lane_changes_per_episode": 0.0,
+            "hard_brakes_per_episode": 0.0,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 48.98652187620682
+          },
+          "target_success_rate": 0.8
+        }
+      ]
+    },
+    {
+      "level": 1,
+      "scenario": "flow_light",
+      "checkpoint": "artifacts/models/selfdrivev2_seed45_1_flow_light.zip",
+      "promoted": true,
+      "target_success_rate": 0.85,
+      "training_steps": 200000,
+      "best_checkpoint": "artifacts/models/selfdrivev2_seed45_1_flow_light_block1.zip",
+      "best_evaluation": {
+        "episodes": 100,
+        "scenario": "flow_light",
+        "collision_rate": 0.03,
+        "success_rate": 0.97,
+        "success_rate_wilson_95_lower": 0.9154806357094724,
+        "success_rate_wilson_95_upper": 0.9897454759759611,
+        "average_speed_mps": 24.93667757302264,
+        "average_speed_standard_error": 0.030783969088423492,
+        "average_completion_time_seconds": 39.536,
+        "near_collisions_per_episode": 0.01,
+        "lane_changes_per_episode": 6.66,
+        "unsafe_lane_changes_per_episode": 0.01,
+        "hard_brakes_per_episode": 0.18,
+        "shield_interventions_per_episode": 0.0,
+        "average_return": 46.72399467677217
+      },
+      "attempts": [
+        {
+          "block": 1,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_1_flow_light_block1.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "flow_light",
+            "collision_rate": 0.03,
+            "success_rate": 0.97,
+            "success_rate_wilson_95_lower": 0.9154806357094724,
+            "success_rate_wilson_95_upper": 0.9897454759759611,
+            "average_speed_mps": 24.93667757302264,
+            "average_speed_standard_error": 0.030783969088423492,
+            "average_completion_time_seconds": 39.536,
+            "near_collisions_per_episode": 0.01,
+            "lane_changes_per_episode": 6.66,
+            "unsafe_lane_changes_per_episode": 0.01,
+            "hard_brakes_per_episode": 0.18,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 46.72399467677217
+          },
+          "target_success_rate": 0.85
+        }
+      ]
+    },
+    {
+      "level": 2,
+      "scenario": "flow_moderate",
+      "checkpoint": "artifacts/models/selfdrivev2_seed45_2_flow_moderate.zip",
+      "promoted": true,
+      "target_success_rate": 0.9,
+      "training_steps": 200000,
+      "best_checkpoint": "artifacts/models/selfdrivev2_seed45_2_flow_moderate_block1.zip",
+      "best_evaluation": {
+        "episodes": 100,
+        "scenario": "flow_moderate",
+        "collision_rate": 0.1,
+        "success_rate": 0.9,
+        "success_rate_wilson_95_lower": 0.8256343384950865,
+        "success_rate_wilson_95_upper": 0.9447708629393249,
+        "average_speed_mps": 24.500892352610887,
+        "average_speed_standard_error": 0.09502066592036419,
+        "average_completion_time_seconds": 38.946,
+        "near_collisions_per_episode": 0.11,
+        "lane_changes_per_episode": 23.3,
+        "unsafe_lane_changes_per_episode": 0.1,
+        "hard_brakes_per_episode": 0.82,
+        "shield_interventions_per_episode": 0.0,
+        "average_return": 41.22247229986806
+      },
+      "attempts": [
+        {
+          "block": 1,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_2_flow_moderate_block1.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "flow_moderate",
+            "collision_rate": 0.1,
+            "success_rate": 0.9,
+            "success_rate_wilson_95_lower": 0.8256343384950865,
+            "success_rate_wilson_95_upper": 0.9447708629393249,
+            "average_speed_mps": 24.500892352610887,
+            "average_speed_standard_error": 0.09502066592036419,
+            "average_completion_time_seconds": 38.946,
+            "near_collisions_per_episode": 0.11,
+            "lane_changes_per_episode": 23.3,
+            "unsafe_lane_changes_per_episode": 0.1,
+            "hard_brakes_per_episode": 0.82,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 41.22247229986806
+          },
+          "target_success_rate": 0.9
+        }
+      ]
+    },
+    {
+      "level": 3,
+      "scenario": "same_direction_flow",
+      "checkpoint": "artifacts/models/selfdrivev2_seed45_3_same_direction_flow.zip",
+      "promoted": true,
+      "target_success_rate": 0.93,
+      "training_steps": 600000,
+      "best_checkpoint": "artifacts/models/selfdrivev2_seed45_3_same_direction_flow_block3.zip",
+      "best_evaluation": {
+        "episodes": 100,
+        "scenario": "same_direction_flow",
+        "collision_rate": 0.05,
+        "success_rate": 0.95,
+        "success_rate_wilson_95_lower": 0.8882495307680808,
+        "success_rate_wilson_95_upper": 0.9784563208456319,
+        "average_speed_mps": 23.958223489563153,
+        "average_speed_standard_error": 0.10539372088623492,
+        "average_completion_time_seconds": 39.132,
+        "near_collisions_per_episode": 0.01,
+        "lane_changes_per_episode": 38.73,
+        "unsafe_lane_changes_per_episode": 0.07,
+        "hard_brakes_per_episode": 28.51,
+        "shield_interventions_per_episode": 0.0,
+        "average_return": 43.146254094387416
+      },
+      "attempts": [
+        {
+          "block": 1,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_3_same_direction_flow_block1.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "same_direction_flow",
+            "collision_rate": 0.17,
+            "success_rate": 0.83,
+            "success_rate_wilson_95_lower": 0.7445199523239887,
+            "success_rate_wilson_95_upper": 0.8910643388594006,
+            "average_speed_mps": 24.13010178481609,
+            "average_speed_standard_error": 0.11115802933432958,
+            "average_completion_time_seconds": 37.262,
+            "near_collisions_per_episode": 0.06,
+            "lane_changes_per_episode": 32.5,
+            "unsafe_lane_changes_per_episode": 0.21,
+            "hard_brakes_per_episode": 4.21,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 35.36584810629788
+          },
+          "target_success_rate": 0.93
+        },
+        {
+          "block": 2,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_3_same_direction_flow_block2.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "same_direction_flow",
+            "collision_rate": 0.19,
+            "success_rate": 0.81,
+            "success_rate_wilson_95_lower": 0.7222115462093562,
+            "success_rate_wilson_95_upper": 0.8748524849023126,
+            "average_speed_mps": 23.96715940059999,
+            "average_speed_standard_error": 0.10017229511268055,
+            "average_completion_time_seconds": 37.688,
+            "near_collisions_per_episode": 0.07,
+            "lane_changes_per_episode": 44.81,
+            "unsafe_lane_changes_per_episode": 0.22,
+            "hard_brakes_per_episode": 7.11,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 34.51971913490511
+          },
+          "target_success_rate": 0.93
+        },
+        {
+          "block": 3,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_3_same_direction_flow_block3.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "same_direction_flow",
+            "collision_rate": 0.05,
+            "success_rate": 0.95,
+            "success_rate_wilson_95_lower": 0.8882495307680808,
+            "success_rate_wilson_95_upper": 0.9784563208456319,
+            "average_speed_mps": 23.958223489563153,
+            "average_speed_standard_error": 0.10539372088623492,
+            "average_completion_time_seconds": 39.132,
+            "near_collisions_per_episode": 0.01,
+            "lane_changes_per_episode": 38.73,
+            "unsafe_lane_changes_per_episode": 0.07,
+            "hard_brakes_per_episode": 28.51,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 43.146254094387416
+          },
+          "target_success_rate": 0.93
+        }
+      ]
+    },
+    {
+      "level": 4,
+      "scenario": "flow_challenge",
+      "checkpoint": "artifacts/models/selfdrivev2_seed45_4_flow_challenge.zip",
+      "promoted": true,
+      "target_success_rate": 0.95,
+      "training_steps": 400000,
+      "best_checkpoint": "artifacts/models/selfdrivev2_seed45_4_flow_challenge_block2.zip",
+      "best_evaluation": {
+        "episodes": 100,
+        "scenario": "flow_challenge",
+        "collision_rate": 0.03,
+        "success_rate": 0.97,
+        "success_rate_wilson_95_lower": 0.9154806357094724,
+        "success_rate_wilson_95_upper": 0.9897454759759611,
+        "average_speed_mps": 23.500322588335738,
+        "average_speed_standard_error": 0.10232508368766613,
+        "average_completion_time_seconds": 39.766,
+        "near_collisions_per_episode": 0.03,
+        "lane_changes_per_episode": 46.53,
+        "unsafe_lane_changes_per_episode": 0.08,
+        "hard_brakes_per_episode": 33.43,
+        "shield_interventions_per_episode": 0.0,
+        "average_return": 44.32178434066261
+      },
+      "attempts": [
+        {
+          "block": 1,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_4_flow_challenge_block1.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "flow_challenge",
+            "collision_rate": 0.32,
+            "success_rate": 0.68,
+            "success_rate_wilson_95_lower": 0.5833738138954762,
+            "success_rate_wilson_95_upper": 0.7633085267500092,
+            "average_speed_mps": 24.378739651896286,
+            "average_speed_standard_error": 0.10030227403594535,
+            "average_completion_time_seconds": 34.098,
+            "near_collisions_per_episode": 0.21,
+            "lane_changes_per_episode": 37.72,
+            "unsafe_lane_changes_per_episode": 0.48,
+            "hard_brakes_per_episode": 4.29,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 22.948339074875324
+          },
+          "target_success_rate": 0.95
+        },
+        {
+          "block": 2,
+          "checkpoint": "artifacts/models/selfdrivev2_seed45_4_flow_challenge_block2.zip",
+          "evaluation": {
+            "episodes": 100,
+            "scenario": "flow_challenge",
+            "collision_rate": 0.03,
+            "success_rate": 0.97,
+            "success_rate_wilson_95_lower": 0.9154806357094724,
+            "success_rate_wilson_95_upper": 0.9897454759759611,
+            "average_speed_mps": 23.500322588335738,
+            "average_speed_standard_error": 0.10232508368766613,
+            "average_completion_time_seconds": 39.766,
+            "near_collisions_per_episode": 0.03,
+            "lane_changes_per_episode": 46.53,
+            "unsafe_lane_changes_per_episode": 0.08,
+            "hard_brakes_per_episode": 33.43,
+            "shield_interventions_per_episode": 0.0,
+            "average_return": 44.32178434066261
+          },
+          "target_success_rate": 0.95
+        }
+      ]
+    }
+  ],
+  "replay_buffer": "artifacts/models/selfdrivev2_seed45_replay_buffer.pkl",
+  "run_name": "selfdrivev2_seed45",
+  "reward_profile": "safety_v2",
+  "observation_mode": "lane_safety",
+  "dqn_settings": {
+    "learning_rate": 5e-05,
+    "buffer_size": 200000,
+    "learning_starts": 10000,
+    "batch_size": 128,
+    "gamma": 0.995,
+    "train_freq": 4,
+    "gradient_steps": 1,
+    "target_update_interval": 2000,
+    "exploration_fraction": 0.5,
+    "exploration_final_eps": 0.02
+  },
+  "seed": 45,
+  "created_at": "2026-07-28T04:10:01.960395+00:00",
+  "training_visualization": {
+    "history_csv": "artifacts/training/selfdrivev2_seed45_history.csv",
+    "loss_csv": "artifacts/training/selfdrivev2_seed45_loss.csv",
+    "progress_png": "artifacts/training/selfdrivev2_seed45_progress.png",
+    "loss_png": "artifacts/training/selfdrivev2_seed45_loss.png",
+    "rolling_window": 50,
+    "loss_window": 100,
+    "update_every_steps": 1000
+  }
+}
