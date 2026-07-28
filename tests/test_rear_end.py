@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
 from riskdrive.agents import HazardAwareRuleBasedPolicy
@@ -27,12 +29,10 @@ def test_rear_end_flow_is_the_only_dashboard_rear_end_scenario() -> None:
     assert scenario.rear_end_risk is True
     assert scenario.rear_end_additive_actors is False
     assert scenario.rear_end_flow_integrated is True
-    assert scenario.rear_end_trigger_seconds == (3.0, 6.0)
-    assert scenario.rear_end_distance_range_m == (160.0, 220.0)
+    assert scenario.rear_end_trigger_seconds == (3.0, 5.0)
+    assert scenario.rear_end_distance_range_m == (190.0, 230.0)
     assert scenario.road_profile == "all_broken"
     assert scenario.flow_variants == (
-        "flow_easy",
-        "flow_light",
         "flow_moderate",
         "same_direction_flow",
         "flow_challenge",
@@ -93,8 +93,48 @@ def test_integrated_flow_crash_becomes_a_hazard_at_impact() -> None:
         env.close()
 
 
+def test_rear_end_flow_replay_contains_visible_crash_timeline() -> None:
+    env = make_env(
+        "rear_end_flow",
+        render_mode="rgb_array",
+        render_camera="roadside",
+        safety_shield=True,
+        necessary_lane_changes_only=True,
+    )
+    try:
+        observation, info = env.reset(seed=0)
+        policy = HazardAwareRuleBasedPolicy()
+        phase_steps: Counter[str] = Counter()
+        initial_distance_m = float(info["rear_end_event"]["ego_distance_m"])
+        impact_distance_m: float | None = None
+
+        for _step in range(225):
+            action = policy.action(observation, env)
+            observation, _reward, terminated, truncated, info = env.step(action)
+            event = info["rear_end_event"]
+            phase_steps[str(event["phase"])] += 1
+            if event["impact_at_s"] is not None and impact_distance_m is None:
+                impact_distance_m = float(event["ego_distance_m"])
+            if terminated or truncated:
+                break
+
+        assert env.highway.config["scaling"] == pytest.approx(5.0)
+        assert 170.0 <= initial_distance_m <= 230.0
+        assert impact_distance_m is not None
+        assert 90.0 <= impact_distance_m <= 225.0
+        assert phase_steps["monitoring"] >= 10
+        assert phase_steps["active"] >= 10
+        assert phase_steps["post_impact"] >= 3
+        assert phase_steps["collision"] >= 1
+        assert info["episode_metrics"]["rear_end_npc_collision"] is True
+        assert info["episode_metrics"]["rear_end_ego_involved"] is False
+        assert info["episode_metrics"]["collision"] is False
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("seed", (0, 1, 6))
-def test_integrated_flow_policy_changes_lane_around_same_lane_crash(
+def test_integrated_flow_policy_avoids_or_stops_for_same_lane_crash(
     seed: int,
 ) -> None:
     result, _frames = run_episode(
@@ -110,7 +150,11 @@ def test_integrated_flow_policy_changes_lane_around_same_lane_crash(
     assert result.metrics["rear_end_npc_collision"] is True
     assert result.metrics["rear_end_ego_involved"] is False
     assert result.metrics["collision"] is False
-    assert result.metrics["lane_changes"] >= 1
+    assert (
+        result.metrics["lane_changes"] >= 1
+        or result.metrics["safe_hazard_stops"] >= 1
+    )
+    assert result.metrics["hazard_objective_completed"] is True
 
 
 def test_rear_end_layout_is_seeded_and_variable() -> None:

@@ -218,8 +218,6 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         traffic_speed_range_mps=(22.0, 28.0),
         road_profile="all_broken",
         flow_variants=(
-            "flow_easy",
-            "flow_light",
             "flow_moderate",
             "same_direction_flow",
             "flow_challenge",
@@ -227,16 +225,16 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         hazard_sensor_range_m=320.0,
         rear_end_risk=True,
         rear_end_flow_integrated=True,
-        rear_end_trigger_seconds=(3.0, 6.0),
-        rear_end_distance_range_m=(160.0, 220.0),
+        rear_end_trigger_seconds=(3.0, 5.0),
+        rear_end_distance_range_m=(190.0, 230.0),
         rear_end_collision_probability=1.0,
         rear_end_near_miss_probability=0.0,
         other_vehicles_type=(
             "riskdrive.road_environment.HazardAwareIDMVehicle"
         ),
         description=(
-            "Two vehicles from a normal same-direction flow suddenly collide "
-            "ahead and become a wreck for approaching traffic to avoid."
+            "Two visible vehicles in a moderate-to-dense same-direction flow "
+            "suddenly collide ahead and become a wreck to avoid."
         ),
     ),
     "dense": TrafficScenario(
