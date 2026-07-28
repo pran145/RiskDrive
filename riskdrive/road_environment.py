@@ -660,6 +660,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             or self.rear_end_follower is None
         ):
             return
+        self._pose_rear_end_wreck_actors()
         actors = (self.rear_end_leader, self.rear_end_follower)
         half_length = max(float(actor.LENGTH) for actor in actors) / 2.0
         wreck = RoadHazard(
@@ -678,6 +679,28 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.hazard_field = HazardField((*self.hazard_field.hazards, wreck))
         for actor in actors:
             actor.mark_as_wreck(wreck)
+
+    def _pose_rear_end_wreck_actors(self) -> None:
+        """Keep both crashed vehicles visibly distinct while still in contact."""
+
+        assert self.rear_end_leader is not None
+        assert self.rear_end_follower is not None
+        leader = self.rear_end_leader
+        follower = self.rear_end_follower
+        lane = self.road.network.get_lane(leader.lane_index)
+        follower_x = min(float(leader.position[0]), float(follower.position[0]))
+        contact_gap_m = 0.84 * min(float(leader.LENGTH), float(follower.LENGTH))
+        leader_x = follower_x + contact_gap_m
+        base_heading = float(lane.heading_at(follower_x))
+
+        leader.position = lane.position(leader_x, -0.45)
+        follower.position = lane.position(follower_x, 0.25)
+        leader.heading = base_heading + np.deg2rad(5.0)
+        follower.heading = base_heading
+        leader.color = (225, 75, 75)
+        follower.color = (255, 155, 65)
+        leader.on_state_update()
+        follower.on_state_update()
 
     def _ego_collided_with_rear_end_actor(self) -> bool:
         if not bool(getattr(self.vehicle, "crashed", False)):

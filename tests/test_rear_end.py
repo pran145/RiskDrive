@@ -83,6 +83,7 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
         initial_vehicle_count = len(env.highway.road.vehicles)
         idle = env.highway.action_type.actions_indexes["IDLE"]
         wreck_positions: tuple[float, float] | None = None
+        wreck_lateral_positions: tuple[float, float] | None = None
         actors = []
         for _step in range(225):
             _observation, _reward, terminated, truncated, info = env.step(idle)
@@ -96,10 +97,14 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
                 wreck_positions = tuple(
                     float(actor.position[0]) for actor in actors
                 )
+                wreck_lateral_positions = tuple(
+                    float(actor.position[1]) for actor in actors
+                )
                 break
             assert not (terminated or truncated)
 
         assert wreck_positions is not None
+        assert wreck_lateral_positions is not None
         assert info["rear_end_event"]["npc_collision"] is True
         assert info["rear_end_event"]["wreck_blocked_lanes"] == [
             info["rear_end_event"]["lane"]
@@ -107,11 +112,22 @@ def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
         assert info["hazard_context"]["detected"] is True
         assert info["hazard_context"]["kind"] == "debris"
         assert len(env.highway.road.vehicles) == initial_vehicle_count
+        assert abs(wreck_positions[0] - wreck_positions[1]) < actors[0].LENGTH
+        assert abs(
+            wreck_lateral_positions[0] - wreck_lateral_positions[1]
+        ) == pytest.approx(0.7)
+        assert float(actors[0].heading) != pytest.approx(
+            float(actors[1].heading)
+        )
+        assert actors[0].color != actors[1].color
 
         for _step in range(30):
             _observation, _reward, _terminated, _truncated, _info = env.step(idle)
         assert tuple(float(actor.position[0]) for actor in actors) == pytest.approx(
             wreck_positions
+        )
+        assert tuple(float(actor.position[1]) for actor in actors) == pytest.approx(
+            wreck_lateral_positions
         )
         assert [float(actor.speed) for actor in actors] == [0.0, 0.0]
     finally:
