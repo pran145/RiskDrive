@@ -1,0 +1,423 @@
+# RiskDrive
+
+RiskDrive is a research starter for comparing direct DQN training, curriculum
+learning, and a rule-based driver in a simplified three-lane highway simulator.
+It is deliberately structured around measurable safety outcomes instead of
+training reward alone.
+
+> This is a simulation and research project. It is not suitable for controlling
+> a real vehicle.
+
+## Current verified model
+
+The repository includes [`selfdrivev1.zip`](artifacts/models/selfdrivev1.zip), a
+balanced DQN agent trained directly in dense traffic for 250,000 steps with
+training seed 42.
+
+Its held-out dense-traffic evaluation used 100 scenarios beginning at seed
+10,000:
+
+| Metric | Result |
+|---|---:|
+| Success rate | **53% (53/100 episodes)** |
+| Collision rate | 47% |
+| Average speed | 20.17 m/s |
+| Average completion time | 32.37 seconds |
+| Near-collisions | 0.48 per episode |
+| Unsafe lane changes | 0.05 per episode |
+| Hard brakes | 2.84 per episode |
+
+The episode-level evidence is in
+[`direct_balanced_dense.csv`](artifacts/evaluations/direct_balanced_dense.csv),
+with the aggregate report in
+[`direct_balanced_dense.json`](artifacts/evaluations/direct_balanced_dense.json).
+These are experimental simulation results, not real-world driving performance.
+
+## What is included
+
+- HighwayEnv with five discrete actions: lane left, idle/maintain, lane right,
+  accelerate, and brake.
+- Aggressive, balanced, cautious, and collision-dominant `safety_v2` rewards.
+- Direct dense-traffic DQN training.
+- A five-stage same-direction curriculum with 80%→95% promotion gates.
+- Lane-centric safety observations with front/rear gaps and closing speeds.
+- Held-out validation, best-checkpoint saving, and explicit 95% qualification.
+- Optional runtime safety shield with separately reported intervention counts.
+- A transparent gap-based rule driver.
+- Seeded episode evaluation with collision, success, speed, completion time,
+  near-collision, lane-change, unsafe-lane-change, and hard-braking metrics.
+- Generalization scenarios for aggressive traffic, denser traffic, and a
+  different target speed.
+- A Streamlit replay and results dashboard.
+
+In HighwayEnv there is no fixed geographic destination. RiskDrive therefore
+defines **success** as surviving the configured episode horizon without a
+collision. This definition is used consistently by all agents.
+
+## Project structure
+
+```text
+riskdrive/
+  config.py       Traffic scenarios, curriculum, and reward profiles
+  environment.py  HighwayEnv factory and RiskDrive reward wrapper
+  metrics.py      Safety and comfort measurement
+  agents.py       DQN adapter and rule-based baseline
+  train.py        Direct and curriculum DQN training
+  evaluation.py   Reusable seeded evaluation functions
+  evaluate.py     Evaluation command-line interface
+dashboard/app.py  Interactive same-seed replay
+scripts/          Small utilities
+tests/            Fast unit tests
+artifacts/        Generated models, manifests, evaluations, and replays
+```
+
+## Setup
+
+Python 3.10–3.12 is recommended.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
+Run the fast checks:
+
+```bash
+pytest
+python scripts/smoke_test.py
+```
+
+## Establish the baseline first
+
+Evaluate the rule-based driver on 100 fixed dense-traffic seeds:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent rule \
+  --scenario dense \
+  --episodes 100 \
+  --seed-start 10000 \
+  --output artifacts/evaluations/rule_dense
+```
+
+The evaluator writes episode-level CSV data and a JSON summary. Reusing
+`--seed-start 10000 --episodes 100` for every agent makes the comparisons paired
+and reproducible.
+
+## Train DQN agents
+
+Start with a small pipeline check before spending the full compute budget:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario flow_easy \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --steps 12000 \
+  --no-validation
+```
+
+Direct dense-traffic training:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario dense \
+  --profile balanced \
+  --observation-mode kinematics \
+  --steps 250000 \
+  --seed 42
+```
+
+For a center-lane start with explicitly aligned, one-way traffic and room to
+practice passing, train on `same_direction_flow`:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile balanced \
+  --steps 250000 \
+  --seed 43 \
+  --visualize
+```
+
+This produces:
+
+```text
+artifacts/models/direct_same_direction_flow_balanced_lane_safety_seed43.zip
+```
+
+The scenario starts the ego vehicle in the center lane at 25 m/s. Background
+vehicles all face the same road direction and are paced between 21 and 27 m/s,
+creating realistic safe-overtaking opportunities. The balanced reward includes
+a falling-behind penalty and a safe-overtake bonus. These changes affect newly
+trained models only; the included `selfdrivev1` remains the preserved 53%
+benchmark.
+
+### Watch training live
+
+Add `--visualize` to show the current highway frame and rolling learning
+metrics while DQN trains. New safety-v2 runs use a 10,000-step replay-buffer
+warm-up:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --steps 250000 \
+  --seed 42 \
+  --visualize
+```
+
+The live window contains:
+
+- the car's current simulated traffic situation;
+- the raw DQN Huber loss and its smoothed loss curve;
+- episode return and its rolling mean;
+- rolling success and collision rates; and
+- rolling near-collision and hard-braking counts.
+
+The display updates every 1,000 environment steps by default, avoiding the large
+slowdown caused by rendering every action. Adjust it with
+`--visualization-update-steps`; for example, `500` updates more often and
+`5000` minimizes overhead. The rolling graphs use 50 episodes by default and
+can be changed with `--visualization-window`.
+The loss curve uses a 100-optimizer-update rolling mean by default; change that
+with `--loss-window`. Loss appears after the configured `--learning-starts`
+replay-buffer warm-up.
+
+The visualization is also saved for later review:
+
+```text
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_history.csv
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_loss.csv
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_progress.png
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_loss.png
+```
+
+The loss CSV contains the raw loss from every optimizer update. A decreasing
+loss can show that the Q-network is fitting its temporal-difference targets,
+but it is not an accuracy score: use it together with rising success rate and
+falling collision rate when deciding whether the driving policy improved.
+
+The same flag works with curriculum training. The highway panel and CSV
+`scenario` column identify the active curriculum level.
+
+### 95%-target safety curriculum
+
+No training command can guarantee a result before evaluation. This pipeline
+only reports the target as achieved after the final `flow_challenge` level
+scores at least 95% success on its held-out promotion episodes:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --steps-per-level 200000 \
+  --promotion-episodes 100 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 45 \
+  --run-name selfdrivev2_seed45 \
+  --save-replay-buffer \
+  --visualize
+```
+
+The stages and required held-out success rates are:
+
+| Stage | Traffic | Promotion gate |
+|---|---|---:|
+| 1 | `flow_easy` | 80% |
+| 2 | `flow_light` | 85% |
+| 3 | `flow_moderate` | 90% |
+| 4 | `same_direction_flow` | 93% |
+| 5 | `flow_challenge` | 95% |
+
+Every block receives a checkpoint and evaluation. If a level fails after the
+maximum number of blocks, training stops and the manifest records
+`"observed_target_achieved": false`. Existing models are not overwritten
+because `--run-name` creates distinct output names.
+The default hard curriculum budget is 5,000,000 steps. With five levels,
+200,000 steps per block, and five blocks per level, the run cannot exceed that
+budget and may finish earlier when every promotion gate passes.
+
+For direct training, validation runs every 25,000 steps on fixed unseen seeds
+and saves `<run-name>_best.zip`. Use `--stop-on-target` to stop after observed
+validation success reaches the configured target.
+
+### Continue a model
+
+The older balanced model expects the original kinematics observation. It can be
+fine-tuned under the new reward using a fresh replay buffer:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode kinematics \
+  --resume-model artifacts/models/direct_same_direction_flow_balanced.zip \
+  --steps 500000 \
+  --run-name selfdrivev2_finetuned_kinematics \
+  --visualize
+```
+
+Do not load an old replay buffer after changing the reward. For a later
+continuation where reward and observation are unchanged, restore both:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --resume-model artifacts/models/selfdrivev2_seed45.zip \
+  --resume-replay-buffer artifacts/models/selfdrivev2_seed45_replay_buffer.pkl \
+  --steps 500000 \
+  --run-name selfdrivev2_seed45_continued
+```
+
+## Evaluate a learned model
+
+For a defensible 95% claim, test at least 1,000 unseen episodes. The evaluator
+prints both the observed rate and a Wilson 95% confidence interval:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --profile safety_v2 \
+  --scenario flow_challenge \
+  --observation-mode auto \
+  --episodes 1000 \
+  --seed-start 50000 \
+  --target-success-rate 0.95 \
+  --output artifacts/evaluations/selfdrivev2_seed45_raw
+```
+
+The runtime shield must be reported separately from the raw RL policy:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --profile safety_v2 \
+  --scenario flow_challenge \
+  --safety-shield \
+  --episodes 1000 \
+  --seed-start 50000 \
+  --output artifacts/evaluations/selfdrivev2_seed45_shielded
+```
+
+Legacy example:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/curriculum_balanced.zip \
+  --profile balanced \
+  --scenario dense \
+  --episodes 100 \
+  --seed-start 10000 \
+  --output artifacts/evaluations/curriculum_balanced_dense
+```
+
+Repeat the exact command for `direct_balanced.zip`, then test held-out scenarios:
+
+```bash
+python -m riskdrive.evaluate --agent model \
+  --model artifacts/models/curriculum_balanced.zip \
+  --scenario aggressive --episodes 100 \
+  --output artifacts/evaluations/curriculum_balanced_aggressive
+
+python -m riskdrive.evaluate --agent model \
+  --model artifacts/models/curriculum_balanced.zip \
+  --scenario unseen_dense --episodes 100 \
+  --output artifacts/evaluations/curriculum_balanced_unseen_dense
+
+python -m riskdrive.evaluate --agent model \
+  --model artifacts/models/curriculum_balanced.zip \
+  --scenario different_speed_limit --episodes 100 \
+  --output artifacts/evaluations/curriculum_balanced_speed_limit
+```
+
+## Dashboard
+
+```bash
+streamlit run dashboard/app.py
+```
+
+The dark Autonomy Visualizer finds saved `.zip` models automatically. Select an
+agent, scenario, and traffic seed to replay comparable episodes. Reward sliders
+change how an episode is **scored**; they do not retrain a loaded model.
+Lane-safety observations are detected from the saved model automatically.
+
+Dashboard replays enable disciplined runtime lane control. The guard allows a
+pass only when the current lane is blocked, the destination has at least 25 m
+of front clearance and 18 m of rear clearance, time-to-collision margins are
+at least 4 seconds, and the new lane offers a clear advantage. It then permits
+one safe return to the original lane. A 2.4-second cooldown prevents weaving
+without forcing the vehicle to stay in one lane for the full episode. Guard
+interventions are displayed separately so the filtered demo is not confused
+with raw-policy performance; the reported 92.8% final test remains an
+unshielded result.
+The default dashboard scenario is `flow_challenge`. All vehicles travel in
+the same world direction. Dashboard replays use a roadside camera that remains
+fixed while traffic moves left-to-right, then cuts to the next highway section
+before the green ego vehicle leaves the frame. DQN observations remain
+ego-relative because relative closing speed is necessary for collision
+avoidance; the camera change does not alter model inputs or invalidate saved
+models.
+
+To load the included model directly:
+
+```python
+from stable_baselines3 import DQN
+
+model = DQN.load("artifacts/models/selfdrivev1.zip")
+```
+
+## Where to fine-tune
+
+- Reward tradeoffs: `REWARD_PROFILES` in `riskdrive/config.py`.
+- Traffic density and difficulty: `TRAFFIC_SCENARIOS` in
+  `riskdrive/config.py`.
+- Lane-centric observation and runtime shield: `riskdrive/environment.py`.
+- DQN architecture and hyperparameters: `build_model()` in
+  `riskdrive/train.py`.
+- Held-out best-model selection: `SafetyEvalCallback` in
+  `riskdrive/checkpointing.py`.
+- Live training monitor: `TrainingVisualizer` in
+  `riskdrive/visualization.py`.
+- Near-miss threshold: `near_gap_m` and `near_ttc_s` in
+  `RiskDriveWrapper`.
+- Hard-braking threshold: `hard_brake_mps2` in `RiskDriveWrapper`.
+- Rule-driver gaps and target speed: `RuleBasedPolicy` in
+  `riskdrive/agents.py`.
+
+Change one experimental factor at a time, retain the same evaluation seeds, and
+record the code revision, model seed, training steps, reward profile, and
+scenario. Compare collision and success confidence intervals before making
+claims about efficiency.
+
+## Recommended first experiment
+
+1. Run the rule baseline on seeds 10000–10099.
+2. Train balanced direct and balanced curriculum agents with the same compute
+   budget and three or more training seeds each.
+3. Evaluate every saved model on the same 100 seeds.
+4. Repeat on `aggressive` and `unseen_dense`.
+5. Compare mean collision rate first, then speed and completion time among
+   agents with acceptable safety.
+6. Only after the pipeline is stable, train aggressive and cautious reward
+   variants.
+
+Do not report an improvement until the evaluation files actually support it.
