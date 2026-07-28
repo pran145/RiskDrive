@@ -22,6 +22,7 @@ from riskdrive.agents import (  # noqa: E402
     SB3Policy,
 )
 from riskdrive.config import (  # noqa: E402
+    DASHBOARD_SCENARIOS,
     REWARD_PROFILES,
     TRAFFIC_SCENARIOS,
     RewardWeights,
@@ -250,12 +251,7 @@ with st.sidebar:
     )
     st.subheader("Drive setup")
     agent_name = st.selectbox("Agent", agent_options, index=default_agent_index)
-    demo_scenarios = [
-        name
-        for name in TRAFFIC_SCENARIOS
-        if name.startswith(("flow_", "hazard_"))
-        or name == "same_direction_flow"
-    ]
+    demo_scenarios = list(DASHBOARD_SCENARIOS)
     scenario_name = st.selectbox(
         "Traffic scenario",
         demo_scenarios,

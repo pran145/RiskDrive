@@ -4,6 +4,7 @@ import pytest
 
 from riskdrive.agents import HazardAwareRuleBasedPolicy
 from riskdrive.config import (
+    DASHBOARD_SCENARIOS,
     HAZARD_CURRICULUM_LEVELS,
     HAZARD_FLOW_CURRICULUM_LEVELS,
     HAZARD_FLOW_PROMOTION_THRESHOLDS,
@@ -45,6 +46,28 @@ def test_hazard_flow_curriculum_increases_traffic_difficulty() -> None:
         HAZARD_FLOW_PROMOTION_THRESHOLDS[level]
         for level in HAZARD_FLOW_CURRICULUM_LEVELS
     ] == [0.80, 0.85, 0.90, 0.95]
+
+
+def test_dashboard_hides_individual_hazard_scenarios_without_deleting_them() -> None:
+    assert DASHBOARD_SCENARIOS == (
+        "flow_easy",
+        "flow_light",
+        "flow_moderate",
+        "same_direction_flow",
+        "flow_challenge",
+        "hazard_mixed",
+    )
+    hidden = {
+        "hazard_broken_avoidance",
+        "hazard_solid_stop",
+        "hazard_solid_emergency",
+        "hazard_flow_easy",
+        "hazard_flow_light",
+        "hazard_flow_moderate",
+        "hazard_flow_challenge",
+    }
+    assert hidden.isdisjoint(DASHBOARD_SCENARIOS)
+    assert hidden.issubset(TRAFFIC_SCENARIOS)
 
 
 def test_hazard_promotion_rejects_success_with_lane_request_spam() -> None:

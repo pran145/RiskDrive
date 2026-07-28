@@ -371,6 +371,11 @@ HAZARD_FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
     "hazard_flow_challenge": 0.95,
 }
 
+DASHBOARD_SCENARIOS: tuple[str, ...] = (
+    *FLOW_CURRICULUM_LEVELS,
+    "hazard_mixed",
+)
+
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
 
 OBSERVATION_MODES: tuple[str, ...] = (
