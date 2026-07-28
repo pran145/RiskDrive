@@ -37,9 +37,12 @@ These are experimental simulation results, not real-world driving performance.
 
 - HighwayEnv with five discrete actions: lane left, idle/maintain, lane right,
   accelerate, and brake.
-- Aggressive, balanced, and cautious reward profiles.
+- Aggressive, balanced, cautious, and collision-dominant `safety_v2` rewards.
 - Direct dense-traffic DQN training.
-- Five-stage curriculum DQN training with saved checkpoints.
+- A five-stage same-direction curriculum with 80%→95% promotion gates.
+- Lane-centric safety observations with front/rear gaps and closing speeds.
+- Held-out validation, best-checkpoint saving, and explicit 95% qualification.
+- Optional runtime safety shield with separately reported intervention counts.
 - A transparent gap-based rule driver.
 - Seeded episode evaluation with collision, success, speed, completion time,
   near-collision, lane-change, unsafe-lane-change, and hard-braking metrics.
@@ -110,8 +113,11 @@ Start with a small pipeline check before spending the full compute budget:
 ```bash
 python -m riskdrive.train \
   --mode direct \
-  --profile balanced \
-  --steps 5000
+  --scenario flow_easy \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --steps 12000 \
+  --no-validation
 ```
 
 Direct dense-traffic training:
@@ -119,7 +125,9 @@ Direct dense-traffic training:
 ```bash
 python -m riskdrive.train \
   --mode direct \
+  --scenario dense \
   --profile balanced \
+  --observation-mode kinematics \
   --steps 250000 \
   --seed 42
 ```
@@ -140,7 +148,7 @@ python -m riskdrive.train \
 This produces:
 
 ```text
-artifacts/models/direct_same_direction_flow_balanced.zip
+artifacts/models/direct_same_direction_flow_balanced_lane_safety_seed43.zip
 ```
 
 The scenario starts the ego vehicle in the center lane at 25 m/s. Background
@@ -153,12 +161,15 @@ benchmark.
 ### Watch training live
 
 Add `--visualize` to show the current highway frame and rolling learning
-metrics while DQN trains:
+metrics while DQN trains. New safety-v2 runs use a 10,000-step replay-buffer
+warm-up:
 
 ```bash
 python -m riskdrive.train \
   --mode direct \
-  --profile balanced \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
   --steps 250000 \
   --seed 42 \
   --visualize
@@ -167,6 +178,7 @@ python -m riskdrive.train \
 The live window contains:
 
 - the car's current simulated traffic situation;
+- the raw DQN Huber loss and its smoothed loss curve;
 - episode return and its rolling mean;
 - rolling success and collision rates; and
 - rolling near-collision and hard-braking counts.
@@ -176,40 +188,136 @@ slowdown caused by rendering every action. Adjust it with
 `--visualization-update-steps`; for example, `500` updates more often and
 `5000` minimizes overhead. The rolling graphs use 50 episodes by default and
 can be changed with `--visualization-window`.
+The loss curve uses a 100-optimizer-update rolling mean by default; change that
+with `--loss-window`. Loss appears after the configured `--learning-starts`
+replay-buffer warm-up.
 
 The visualization is also saved for later review:
 
 ```text
-artifacts/training/direct_balanced_seed42_history.csv
-artifacts/training/direct_balanced_seed42_progress.png
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_history.csv
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_loss.csv
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_progress.png
+artifacts/training/direct_same_direction_flow_safety_v2_lane_safety_seed42_loss.png
 ```
+
+The loss CSV contains the raw loss from every optimizer update. A decreasing
+loss can show that the Q-network is fitting its temporal-difference targets,
+but it is not an accuracy score: use it together with rising success rate and
+falling collision rate when deciding whether the driving policy improved.
 
 The same flag works with curriculum training. The highway panel and CSV
 `scenario` column identify the active curriculum level.
 
-Curriculum training:
+### 95%-target safety curriculum
+
+No training command can guarantee a result before evaluation. This pipeline
+only reports the target as achieved after the final `flow_challenge` level
+scores at least 95% success on its held-out promotion episodes:
 
 ```bash
 python -m riskdrive.train \
   --mode curriculum \
-  --profile balanced \
-  --steps-per-level 50000 \
-  --promotion-episodes 20 \
-  --promotion-success-rate 0.80 \
-  --max-level-blocks 3 \
-  --seed 42
+  --curriculum-kind flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --steps-per-level 200000 \
+  --promotion-episodes 100 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 45 \
+  --run-name selfdrivev2_seed45 \
+  --save-replay-buffer \
+  --visualize
 ```
 
-Curriculum stages are `empty → light → moderate → dense → aggressive`.
-Checkpoints and a training manifest are saved under `artifacts/models/`.
-Each stage trains for one block and is evaluated on held-out seeds. It advances
-only after meeting the success threshold; otherwise it tries another block, up
-to `--max-level-blocks`, then stops and records the incomplete curriculum.
-Repeat training with `--profile aggressive` and `--profile cautious` to compare
-reward designs. Use multiple training seeds for final results; one seed is only
-a demonstration, not reliable evidence.
+The stages and required held-out success rates are:
+
+| Stage | Traffic | Promotion gate |
+|---|---|---:|
+| 1 | `flow_easy` | 80% |
+| 2 | `flow_light` | 85% |
+| 3 | `flow_moderate` | 90% |
+| 4 | `same_direction_flow` | 93% |
+| 5 | `flow_challenge` | 95% |
+
+Every block receives a checkpoint and evaluation. If a level fails after the
+maximum number of blocks, training stops and the manifest records
+`"observed_target_achieved": false`. Existing models are not overwritten
+because `--run-name` creates distinct output names.
+The default hard curriculum budget is 5,000,000 steps. With five levels,
+200,000 steps per block, and five blocks per level, the run cannot exceed that
+budget and may finish earlier when every promotion gate passes.
+
+For direct training, validation runs every 25,000 steps on fixed unseen seeds
+and saves `<run-name>_best.zip`. Use `--stop-on-target` to stop after observed
+validation success reaches the configured target.
+
+### Continue a model
+
+The older balanced model expects the original kinematics observation. It can be
+fine-tuned under the new reward using a fresh replay buffer:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode kinematics \
+  --resume-model artifacts/models/direct_same_direction_flow_balanced.zip \
+  --steps 500000 \
+  --run-name selfdrivev2_finetuned_kinematics \
+  --visualize
+```
+
+Do not load an old replay buffer after changing the reward. For a later
+continuation where reward and observation are unchanged, restore both:
+
+```bash
+python -m riskdrive.train \
+  --mode direct \
+  --scenario same_direction_flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety \
+  --resume-model artifacts/models/selfdrivev2_seed45.zip \
+  --resume-replay-buffer artifacts/models/selfdrivev2_seed45_replay_buffer.pkl \
+  --steps 500000 \
+  --run-name selfdrivev2_seed45_continued
+```
 
 ## Evaluate a learned model
+
+For a defensible 95% claim, test at least 1,000 unseen episodes. The evaluator
+prints both the observed rate and a Wilson 95% confidence interval:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --profile safety_v2 \
+  --scenario flow_challenge \
+  --observation-mode auto \
+  --episodes 1000 \
+  --seed-start 50000 \
+  --target-success-rate 0.95 \
+  --output artifacts/evaluations/selfdrivev2_seed45_raw
+```
+
+The runtime shield must be reported separately from the raw RL policy:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --profile safety_v2 \
+  --scenario flow_challenge \
+  --safety-shield \
+  --episodes 1000 \
+  --seed-start 50000 \
+  --output artifacts/evaluations/selfdrivev2_seed45_shielded
+```
+
+Legacy example:
 
 ```bash
 python -m riskdrive.evaluate \
@@ -247,13 +355,25 @@ python -m riskdrive.evaluate --agent model \
 streamlit run dashboard/app.py
 ```
 
-The dashboard finds saved `.zip` models automatically. Select an agent,
-scenario, and traffic seed to replay comparable episodes. Reward sliders change
-how an episode is **scored**; they do not retrain a loaded model.
-The default dashboard scenario is `same_direction_flow`. All vehicles travel in
-the same world direction. Because the camera follows the green ego vehicle,
-slower vehicles can appear to move backward relative to the camera even though
-their forward heading and speed remain positive.
+The dark Autonomy Visualizer finds saved `.zip` models automatically. Select an
+agent, scenario, and traffic seed to replay comparable episodes. Reward sliders
+change how an episode is **scored**; they do not retrain a loaded model.
+Lane-safety observations are detected from the saved model automatically.
+
+Dashboard replays enable a strict runtime lane-change guard. It rejects a
+learned lane-change request unless the current lane is blocked, the destination
+has at least 35 m of front clearance and 30 m of rear clearance, time-to-
+collision margins are at least 6 seconds, and the new lane offers a clear
+advantage. A five-second cooldown prevents weaving. Guard interventions are
+displayed separately so the filtered demo is not confused with raw-policy
+performance; the reported 92.8% final test remains an unshielded result.
+The default dashboard scenario is `flow_challenge`. All vehicles travel in
+the same world direction. Dashboard replays use a roadside camera that remains
+fixed while traffic moves left-to-right, then cuts to the next highway section
+before the green ego vehicle leaves the frame. DQN observations remain
+ego-relative because relative closing speed is necessary for collision
+avoidance; the camera change does not alter model inputs or invalidate saved
+models.
 
 To load the included model directly:
 
@@ -268,8 +388,11 @@ model = DQN.load("artifacts/models/selfdrivev1.zip")
 - Reward tradeoffs: `REWARD_PROFILES` in `riskdrive/config.py`.
 - Traffic density and difficulty: `TRAFFIC_SCENARIOS` in
   `riskdrive/config.py`.
+- Lane-centric observation and runtime shield: `riskdrive/environment.py`.
 - DQN architecture and hyperparameters: `build_model()` in
   `riskdrive/train.py`.
+- Held-out best-model selection: `SafetyEvalCallback` in
+  `riskdrive/checkpointing.py`.
 - Live training monitor: `TrainingVisualizer` in
   `riskdrive/visualization.py`.
 - Near-miss threshold: `near_gap_m` and `near_ttc_s` in

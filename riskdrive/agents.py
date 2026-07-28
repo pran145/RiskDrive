@@ -7,6 +7,8 @@ from typing import Any, Protocol
 
 from stable_baselines3 import DQN
 
+from riskdrive.config import LANE_SAFETY_OBSERVATION_SIZE
+
 
 class DrivingPolicy(Protocol):
     def action(self, observation: Any, env: Any) -> int:
@@ -29,6 +31,15 @@ class SB3Policy:
             deterministic=self.deterministic,
         )
         return int(action)
+
+    @property
+    def observation_mode(self) -> str:
+        """Infer the environment observation mode expected by the saved model."""
+
+        shape = tuple(self.model.observation_space.shape)
+        if shape == (LANE_SAFETY_OBSERVATION_SIZE,):
+            return "lane_safety"
+        return "kinematics"
 
 
 class RuleBasedPolicy:

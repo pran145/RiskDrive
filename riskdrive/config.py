@@ -24,6 +24,7 @@ class RewardWeights:
     unsafe_lane_change: float
     hard_braking: float
     overspeed: float
+    completion_bonus: float
 
     def as_dict(self) -> dict[str, float]:
         return asdict(self)
@@ -40,6 +41,7 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
         unsafe_lane_change=0.20,
         hard_braking=0.02,
         overspeed=0.03,
+        completion_bonus=0.0,
     ),
     "balanced": RewardWeights(
         progress=0.35,
@@ -51,6 +53,7 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
         unsafe_lane_change=0.75,
         hard_braking=0.08,
         overspeed=0.12,
+        completion_bonus=0.0,
     ),
     "cautious": RewardWeights(
         progress=0.22,
@@ -62,6 +65,19 @@ REWARD_PROFILES: dict[str, RewardWeights] = {
         unsafe_lane_change=1.25,
         hard_braking=0.12,
         overspeed=0.30,
+        completion_bonus=0.0,
+    ),
+    "safety_v2": RewardWeights(
+        progress=0.08,
+        safe_speed=0.04,
+        speed_deficit=0.06,
+        safe_overtake=0.10,
+        collision=45.0,
+        near_collision=1.0,
+        unsafe_lane_change=2.0,
+        hard_braking=0.08,
+        overspeed=0.20,
+        completion_bonus=25.0,
     ),
 }
 
@@ -103,6 +119,33 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         vehicles_density=0.90,
         description="Moderate traffic with regular overtaking decisions.",
     ),
+    "flow_easy": TrafficScenario(
+        name="flow_easy",
+        vehicles_count=6,
+        vehicles_density=0.35,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(24.0, 26.0),
+        description="Introductory one-way flow with wide gaps and similar speeds.",
+    ),
+    "flow_light": TrafficScenario(
+        name="flow_light",
+        vehicles_count=10,
+        vehicles_density=0.50,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(23.0, 27.0),
+        description="Light one-way flow with early passing opportunities.",
+    ),
+    "flow_moderate": TrafficScenario(
+        name="flow_moderate",
+        vehicles_count=14,
+        vehicles_density=0.65,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(22.0, 28.0),
+        description="Moderate one-way flow with broader speed variation.",
+    ),
     "same_direction_flow": TrafficScenario(
         name="same_direction_flow",
         vehicles_count=18,
@@ -113,6 +156,15 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         description=(
             "One-way traffic with a center-lane ego start and safe passing room."
         ),
+    ),
+    "flow_challenge": TrafficScenario(
+        name="flow_challenge",
+        vehicles_count=22,
+        vehicles_density=0.90,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(20.0, 29.0),
+        description="Held-out-style one-way flow with dense, varied traffic.",
     ),
     "dense": TrafficScenario(
         name="dense",
@@ -143,13 +195,35 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
     ),
 }
 
-CURRICULUM_LEVELS: tuple[str, ...] = (
+LEGACY_CURRICULUM_LEVELS: tuple[str, ...] = (
     "empty",
     "light",
     "moderate",
     "dense",
     "aggressive",
 )
+
+FLOW_CURRICULUM_LEVELS: tuple[str, ...] = (
+    "flow_easy",
+    "flow_light",
+    "flow_moderate",
+    "same_direction_flow",
+    "flow_challenge",
+)
+
+FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
+    "flow_easy": 0.80,
+    "flow_light": 0.85,
+    "flow_moderate": 0.90,
+    "same_direction_flow": 0.93,
+    "flow_challenge": 0.95,
+}
+
+# New curriculum runs use the safety-focused, same-direction progression.
+CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
+
+OBSERVATION_MODES: tuple[str, ...] = ("kinematics", "lane_safety")
+LANE_SAFETY_OBSERVATION_SIZE = 19
 
 
 def highway_config(scenario: TrafficScenario) -> dict[str, Any]:

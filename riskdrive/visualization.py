@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 from collections.abc import Sequence
 from pathlib import Path
-from statistics import fmean
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -18,16 +17,22 @@ def rolling_mean(values: Sequence[float], window: int) -> list[float]:
 
     if window < 1:
         raise ValueError("window must be positive")
-    return [
-        float(fmean(values[max(0, index - window + 1) : index + 1]))
-        for index in range(len(values))
-    ]
+    means: list[float] = []
+    running_total = 0.0
+    for index, value in enumerate(values):
+        running_total += float(value)
+        if index >= window:
+            running_total -= float(values[index - window])
+        means.append(running_total / min(index + 1, window))
+    return means
 
 
 class TrainingVisualizer(BaseCallback):
-    """Collect episode metrics and periodically redraw a live training window.
+    """Collect episode metrics and DQN loss, then redraw a live training window.
 
     The callback reads ``episode_metrics`` emitted by :class:`RiskDriveWrapper`.
+    It also reads Stable-Baselines3's ``train/loss`` logger value after each
+    DQN optimizer update.
     It intentionally renders only at the configured update interval so visual
     feedback does not dominate training time.
     """
@@ -44,6 +49,12 @@ class TrainingVisualizer(BaseCallback):
         "unsafe_lane_changes",
         "hard_brakes",
     )
+    LOSS_FIELDNAMES = (
+        "timesteps",
+        "optimizer_updates",
+        "scenario",
+        "loss",
+    )
 
     def __init__(
         self,
@@ -53,6 +64,8 @@ class TrainingVisualizer(BaseCallback):
         scenario: str,
         update_every_steps: int = 1_000,
         rolling_window: int = 50,
+        loss_window: int = 100,
+        learning_starts: int = 1_000,
         verbose: int = 0,
     ) -> None:
         super().__init__(verbose=verbose)
@@ -60,18 +73,28 @@ class TrainingVisualizer(BaseCallback):
             raise ValueError("update_every_steps must be positive")
         if rolling_window < 1:
             raise ValueError("rolling_window must be positive")
+        if loss_window < 1:
+            raise ValueError("loss_window must be positive")
+        if learning_starts < 0:
+            raise ValueError("learning_starts cannot be negative")
 
         self.output_dir = Path(output_dir)
         self.run_name = run_name
         self.scenario = scenario
         self.update_every_steps = update_every_steps
         self.rolling_window = rolling_window
+        self.loss_window = loss_window
+        self.learning_starts = learning_starts
         self.records: list[dict[str, Any]] = []
+        self.loss_records: list[dict[str, Any]] = []
         self.csv_path = self.output_dir / f"{run_name}_history.csv"
+        self.loss_csv_path = self.output_dir / f"{run_name}_loss.csv"
         self.figure_path = self.output_dir / f"{run_name}_progress.png"
+        self.loss_figure_path = self.output_dir / f"{run_name}_loss.png"
         self._figure: Any | None = None
         self._axes: Any | None = None
         self._last_draw_step = -update_every_steps
+        self._last_loss_update = -1
 
     def set_scenario(self, scenario: str) -> None:
         """Label future episodes with the current curriculum level."""
@@ -82,6 +105,7 @@ class TrainingVisualizer(BaseCallback):
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def _on_step(self) -> bool:
+        self._record_loss()
         for info in self.locals.get("infos", []):
             metrics = info.get("episode_metrics")
             if metrics is None:
@@ -107,13 +131,42 @@ class TrainingVisualizer(BaseCallback):
         return True
 
     def _on_training_end(self) -> None:
+        self._record_loss()
         self._save_and_draw()
+
+    def _record_loss(self) -> None:
+        """Record a new SB3 DQN optimizer loss without duplicating updates."""
+
+        model = getattr(self, "model", None)
+        logger = getattr(model, "logger", None)
+        logged_values = getattr(logger, "name_to_value", {})
+        loss = logged_values.get("train/loss")
+        optimizer_updates = int(getattr(model, "_n_updates", 0))
+        if loss is None or optimizer_updates == self._last_loss_update:
+            return
+
+        numeric_loss = float(loss)
+        if not np.isfinite(numeric_loss):
+            return
+        self.loss_records.append(
+            {
+                "timesteps": int(self.num_timesteps),
+                "optimizer_updates": optimizer_updates,
+                "scenario": self.scenario,
+                "loss": numeric_loss,
+            }
+        )
+        self._last_loss_update = optimizer_updates
 
     def _write_history(self) -> None:
         with self.csv_path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=self.FIELDNAMES)
             writer.writeheader()
             writer.writerows(self.records)
+        with self.loss_csv_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=self.LOSS_FIELDNAMES)
+            writer.writeheader()
+            writer.writerows(self.loss_records)
 
     def _current_frame(self) -> np.ndarray | None:
         try:
@@ -128,15 +181,60 @@ class TrainingVisualizer(BaseCallback):
         if self._figure is not None:
             return
         plt.ion()
-        self._figure, self._axes = plt.subplots(
-            2,
-            2,
-            figsize=(13, 8),
-            constrained_layout=True,
+        self._figure = plt.figure(figsize=(15, 8), constrained_layout=True)
+        self._axes = self._figure.subplot_mosaic(
+            [
+                ["car", "loss", "reward"],
+                ["car", "outcome", "safety"],
+            ],
+            width_ratios=[1.25, 1, 1],
         )
         self._figure.canvas.manager.set_window_title(
             f"RiskDrive training: {self.run_name}"
         )
+
+    def _draw_loss(self, axis: Any) -> None:
+        axis.set_title("DQN training loss")
+        axis.set_xlabel("Environment steps")
+        axis.set_ylabel("Huber TD loss")
+        if not self.loss_records:
+            axis.text(
+                0.5,
+                0.5,
+                "Waiting for optimization…\n"
+                "DQN fills its replay buffer for the first "
+                f"{self.learning_starts:,} steps.",
+                ha="center",
+                va="center",
+            )
+            return
+
+        timesteps = [int(record["timesteps"]) for record in self.loss_records]
+        losses = [float(record["loss"]) for record in self.loss_records]
+        axis.plot(
+            timesteps,
+            losses,
+            linewidth=1,
+            alpha=0.2,
+            label="Optimizer loss",
+        )
+        axis.plot(
+            timesteps,
+            rolling_mean(losses, self.loss_window),
+            linewidth=2,
+            label=f"{self.loss_window}-update mean",
+        )
+        axis.legend()
+        axis.grid(alpha=0.25)
+
+    def _write_loss_figure(self) -> None:
+        figure, axis = plt.subplots(figsize=(9, 4.5), constrained_layout=True)
+        self._draw_loss(axis)
+        figure.suptitle(
+            f"RiskDrive DQN loss — {self.run_name} — {self.num_timesteps:,} steps"
+        )
+        figure.savefig(self.loss_figure_path, dpi=150)
+        plt.close(figure)
 
     def _save_and_draw(self) -> None:
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -145,8 +243,12 @@ class TrainingVisualizer(BaseCallback):
         assert self._figure is not None
         assert self._axes is not None
 
-        car_axis, reward_axis, outcome_axis, safety_axis = self._axes.flat
-        for axis in self._axes.flat:
+        car_axis = self._axes["car"]
+        loss_axis = self._axes["loss"]
+        reward_axis = self._axes["reward"]
+        outcome_axis = self._axes["outcome"]
+        safety_axis = self._axes["safety"]
+        for axis in self._axes.values():
             axis.clear()
 
         frame = self._current_frame()
@@ -160,8 +262,13 @@ class TrainingVisualizer(BaseCallback):
             )
         else:
             car_axis.imshow(frame)
-        car_axis.set_title(f"Current training traffic — {self.scenario}")
+        car_axis.set_title(
+            f"Roadside training camera — {self.scenario}\n"
+            "World motion is left-to-right; the view cuts between road sections"
+        )
         car_axis.axis("off")
+
+        self._draw_loss(loss_axis)
 
         if not self.records:
             for axis, title in (
@@ -255,6 +362,7 @@ class TrainingVisualizer(BaseCallback):
             f"{len(self.records):,} episodes"
         )
         self._figure.savefig(self.figure_path, dpi=150)
+        self._write_loss_figure()
         self._figure.canvas.draw_idle()
         interactive_framework = getattr(
             self._figure.canvas,
