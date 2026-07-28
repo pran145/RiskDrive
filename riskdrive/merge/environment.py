@@ -11,6 +11,7 @@ from highway_env.vehicle.behavior import IDMVehicle
 from highway_env.vehicle.kinematics import Vehicle
 
 from riskdrive.merge.geometry import MergeRoadSpec, build_merge_road_network
+from riskdrive.merge.observation import MergeObservationType
 from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS, MergeTrafficLevel
 
 
@@ -65,6 +66,11 @@ class MergeTrafficEnv(AbstractEnv):
     def _reset(self) -> None:
         self._create_road()
         self._create_vehicles()
+
+    def define_spaces(self) -> None:
+        super().define_spaces()
+        self.observation_type = MergeObservationType(self)
+        self.observation_space = self.observation_type.space()
 
     def _create_road(self) -> None:
         self.road = Road(
@@ -233,4 +239,11 @@ class MergeTrafficEnv(AbstractEnv):
                 "training_reward_enabled": False,
             }
         )
+        if (
+            isinstance(self.observation_type, MergeObservationType)
+            and self.observation_type.last_snapshot is not None
+        ):
+            info["merge_observation"] = (
+                self.observation_type.last_snapshot.to_dict()
+            )
         return info

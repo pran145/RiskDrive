@@ -48,7 +48,9 @@ def test_reset_places_ego_on_ramp_and_npcs_on_mainline(
         flow = _flow_vehicles(env)
         level = MERGE_TRAFFIC_LEVELS[level_name]
 
-        assert observation.shape[0] == 15
+        assert observation.shape == env.observation_space.shape
+        assert observation.shape == (24,)
+        assert observation.dtype == np.float32
         assert env.vehicle.lane_index == ("ramp_start", "shared_start", 0)
         assert float(env.vehicle.speed) == pytest.approx(12.0)
         assert info["on_ramp"] is True
