@@ -104,6 +104,32 @@ function seededVehicles(seed: number, count: number): Vehicle[] {
   return vehicles;
 }
 
+function rearEndFlowVehicles(seed: number, count: number): Vehicle[] {
+  const random = mulberry32(seed + 1907);
+  const accidentCluster = [
+    [0, 110],
+    [2, 130],
+    [0, 165],
+    [2, 185],
+    [0, 235],
+    [2, 255],
+    [0, 290],
+    [2, 310],
+    [0, 345],
+    [2, 365],
+  ].map(([lane, offset], index) => ({
+    lane,
+    offset: offset + (random() - 0.5) * 5,
+    speed: 23 + random() * 2.5,
+    color: COLORS[(index + 1) % COLORS.length],
+    length: 5.2,
+  }));
+  return [
+    ...accidentCluster,
+    ...seededVehicles(seed, count).slice(accidentCluster.length),
+  ];
+}
+
 function vehicleShape(
   context: CanvasRenderingContext2D,
   x: number,
@@ -187,8 +213,11 @@ export default function RiskDriveLab() {
   const crashAt = 5.85;
   const scene = SCENARIOS[scenario];
   const vehicles = useMemo(
-    () => seededVehicles(seed, scene.density),
-    [seed, scene.density],
+    () =>
+      scenario === "rear_end_flow"
+        ? rearEndFlowVehicles(seed, scene.density)
+        : seededVehicles(seed, scene.density),
+    [scenario, seed, scene.density],
   );
 
   const reset = useCallback((play = true) => {

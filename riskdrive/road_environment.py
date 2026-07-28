@@ -892,6 +892,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             self.road.vehicles.append(vehicle)
 
             rear_end_actor_count = 0
+            rear_end_cluster_count = 0
             if self.rear_end_event_enabled:
                 self._create_rear_end_pair()
                 # Integrated actors consume two ordinary Flow vehicle slots;
@@ -901,12 +902,24 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                     if bool(self.config.get("rear_end_additive_actors", False))
                     else 2
                 )
+                if self.rear_end_flow_integrated:
+                    rear_end_cluster_count = self._create_rear_end_flow_cluster(
+                        other_vehicles_type,
+                        available_slots=max(others - rear_end_actor_count, 0),
+                    )
 
             if self.dynamic_hazard_enabled and self.pending_hazard_profile is None:
                 self._create_hazards()
                 hazard_created_before_traffic = True
 
-            for _ in range(max(others - rear_end_actor_count, 0)):
+            for _ in range(
+                max(
+                    others
+                    - rear_end_actor_count
+                    - rear_end_cluster_count,
+                    0,
+                )
+            ):
                 for _attempt in range(25):
                     other = other_vehicles_type.create_random(
                         self.road,
@@ -950,6 +963,58 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         self.rear_end_leader = leader
         self.rear_end_follower = follower
         self.road.vehicles.extend((leader, follower))
+
+    def _create_rear_end_flow_cluster(
+        self,
+        vehicle_type: type[Vehicle],
+        *,
+        available_slots: int,
+    ) -> int:
+        """Place ordinary flow traffic around, but clear of, the crash pair."""
+
+        assert self.rear_end_leader is not None
+        leader_x = float(self.rear_end_leader.position[0])
+        layouts = (
+            (0, -100.0),
+            (2, -80.0),
+            (0, -45.0),
+            (2, -25.0),
+            (0, 25.0),
+            (2, 45.0),
+            (0, 80.0),
+            (2, 100.0),
+            (0, 135.0),
+            (2, 155.0),
+        )
+        configured_low, configured_high = self.config[
+            "traffic_speed_range_mps"
+        ]
+        speed_low = max(float(configured_low), 23.0)
+        speed_high = min(float(configured_high), 26.0)
+        cluster_count = min(len(layouts), available_slots)
+        for lane_id, offset_m in layouts[:cluster_count]:
+            lane_index = ("s0", "s1", lane_id)
+            lane = self.road.network.get_lane(lane_index)
+            longitudinal = leader_x + offset_m
+            pair_speed = float(self.rear_end_leader.target_speed)
+            speed = float(
+                np.clip(
+                    pair_speed + self.np_random.uniform(-0.5, 0.5),
+                    speed_low,
+                    speed_high,
+                )
+            )
+            vehicle = vehicle_type(
+                self.road,
+                lane.position(longitudinal, 0.0),
+                lane.heading_at(longitudinal),
+                speed,
+                target_speed=speed,
+                enable_lane_change=False,
+            )
+            vehicle.riskdrive_rear_end_flow_cluster = True
+            self.road.vehicles.append(vehicle)
+        return cluster_count
 
     def _vehicle_overlaps_hazard(
         self,

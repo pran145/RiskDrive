@@ -56,11 +56,37 @@ def test_rear_end_flow_uses_two_normal_flow_slots_as_crash_actors() -> None:
                 for vehicle in env.highway.road.vehicles
                 if hasattr(vehicle, "riskdrive_rear_end_actor")
             ]
+            cluster = [
+                vehicle
+                for vehicle in env.highway.road.vehicles
+                if getattr(
+                    vehicle,
+                    "riskdrive_rear_end_flow_cluster",
+                    False,
+                )
+            ]
 
             assert len(actors) == 2
+            assert len(cluster) == 10
             assert len(env.highway.road.vehicles) == (
                 flow.vehicles_count + scenario.flow_vehicle_count_bonus + 1
             )
+            leader_x = float(
+                next(
+                    actor
+                    for actor in actors
+                    if actor.riskdrive_rear_end_actor == "leader"
+                ).position[0]
+            )
+            assert {int(vehicle.lane_index[2]) for vehicle in cluster} == {
+                0,
+                2,
+            }
+            assert all(
+                abs(float(vehicle.position[0]) - leader_x) <= 155.1
+                for vehicle in cluster
+            )
+            assert all(vehicle.enable_lane_change is False for vehicle in cluster)
             assert all(getattr(actor, "color", None) is None for actor in actors)
             assert (
                 env.highway.config["other_vehicles_type"]
@@ -110,6 +136,7 @@ def test_rear_end_flow_replay_contains_visible_crash_timeline() -> None:
         phase_steps: Counter[str] = Counter()
         initial_distance_m = float(info["rear_end_event"]["ego_distance_m"])
         impact_distance_m: float | None = None
+        nearby_flow_at_impact: int | None = None
 
         for _step in range(225):
             action = policy.action(observation, env)
@@ -118,6 +145,26 @@ def test_rear_end_flow_replay_contains_visible_crash_timeline() -> None:
             phase_steps[str(event["phase"])] += 1
             if event["impact_at_s"] is not None and impact_distance_m is None:
                 impact_distance_m = float(event["ego_distance_m"])
+                actors = [
+                    vehicle
+                    for vehicle in env.highway.road.vehicles
+                    if hasattr(vehicle, "riskdrive_rear_end_actor")
+                ]
+                wreck_x = sum(
+                    float(actor.position[0]) for actor in actors
+                ) / len(actors)
+                nearby_flow_at_impact = sum(
+                    1
+                    for vehicle in env.highway.road.vehicles
+                    if getattr(
+                        vehicle,
+                        "riskdrive_rear_end_flow_cluster",
+                        False,
+                    )
+                    and abs(float(vehicle.position[0]) - wreck_x) <= 170.0
+                    and float(vehicle.speed) >= 15.0
+                    and not vehicle.crashed
+                )
             if terminated or truncated:
                 break
 
@@ -125,6 +172,8 @@ def test_rear_end_flow_replay_contains_visible_crash_timeline() -> None:
         assert 170.0 <= initial_distance_m <= 230.0
         assert impact_distance_m is not None
         assert 90.0 <= impact_distance_m <= 225.0
+        assert nearby_flow_at_impact is not None
+        assert nearby_flow_at_impact >= 8
         assert phase_steps["monitoring"] >= 10
         assert phase_steps["active"] >= 10
         assert phase_steps["post_impact"] >= 3
