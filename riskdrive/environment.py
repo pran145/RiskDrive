@@ -52,13 +52,13 @@ class RiskDriveWrapper(gym.Wrapper):
         shield_gap_m: float = 12.0,
         shield_ttc_s: float = 2.5,
         necessary_lane_changes_only: bool = False,
-        lane_change_need_gap_m: float = 30.0,
-        lane_change_need_ttc_s: float = 5.0,
-        lane_change_front_clearance_m: float = 35.0,
-        lane_change_rear_clearance_m: float = 30.0,
-        lane_change_target_ttc_s: float = 6.0,
-        lane_change_advantage_m: float = 15.0,
-        lane_change_cooldown_steps: int = 25,
+        lane_change_need_gap_m: float = 55.0,
+        lane_change_need_ttc_s: float = 10.0,
+        lane_change_front_clearance_m: float = 25.0,
+        lane_change_rear_clearance_m: float = 18.0,
+        lane_change_target_ttc_s: float = 4.0,
+        lane_change_advantage_m: float = 5.0,
+        lane_change_cooldown_steps: int = 12,
     ) -> None:
         super().__init__(env)
         self.reward_weights = reward_weights
@@ -86,6 +86,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.lane_change_advantage_m = lane_change_advantage_m
         self.lane_change_cooldown_steps = lane_change_cooldown_steps
         self._lane_change_cooldown_remaining = 0
+        self._lane_change_return_lane: int | None = None
         self.episode_metrics = EpisodeMetrics()
         self._previous_state: DrivingState | None = None
         self._previous_near_collision = False
@@ -136,6 +137,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self._roadside_center_y = None
         self._roadside_anchor = None
         self._lane_change_cooldown_remaining = 0
+        self._lane_change_return_lane = None
         self._previous_state = self._state()
         self._previous_near_collision = self._previous_state.near_collision
         info = dict(info)
@@ -202,12 +204,12 @@ class RiskDriveWrapper(gym.Wrapper):
             return lane + 1
         return None
 
-    def _strict_lane_change_guard(
+    def _disciplined_lane_change_guard(
         self,
         action: int,
         actions: dict[str, int],
     ) -> tuple[int, str | None]:
-        """Allow a lane change only for a blocked lane with a clearly safer target."""
+        """Limit lane changes to one safe pass and one safe return."""
 
         lane = int(self.highway.vehicle.lane_index[2])
         lane_count = int(self.highway.config["lanes_count"])
@@ -218,6 +220,23 @@ class RiskDriveWrapper(gym.Wrapper):
             return actions["IDLE"], "road_edge"
         if self._lane_change_cooldown_remaining > 0:
             return actions["IDLE"], "lane_change_cooldown"
+
+        ahead, behind, front_ttc, rear_ttc = self._lane_safety(target_lane)
+        target_is_safe = (
+            ahead >= self.lane_change_front_clearance_m
+            and behind >= self.lane_change_rear_clearance_m
+            and front_ttc >= self.lane_change_target_ttc_s
+            and rear_ttc >= self.lane_change_target_ttc_s
+        )
+
+        if self._lane_change_return_lane is not None:
+            if target_lane != self._lane_change_return_lane:
+                return actions["IDLE"], "overtake_return_pending"
+            if not target_is_safe:
+                return actions["IDLE"], "return_lane_not_clear"
+            self._lane_change_return_lane = None
+            self._lane_change_cooldown_remaining = self.lane_change_cooldown_steps
+            return action, None
 
         current_ahead, _current_behind, current_front_ttc, _current_rear_ttc = (
             self._lane_safety(lane)
@@ -232,18 +251,12 @@ class RiskDriveWrapper(gym.Wrapper):
         if not lane_is_blocked:
             return actions["IDLE"], "lane_change_not_necessary"
 
-        ahead, behind, front_ttc, rear_ttc = self._lane_safety(target_lane)
-        target_is_safe = (
-            ahead >= self.lane_change_front_clearance_m
-            and behind >= self.lane_change_rear_clearance_m
-            and front_ttc >= self.lane_change_target_ttc_s
-            and rear_ttc >= self.lane_change_target_ttc_s
-        )
         if not target_is_safe:
             return actions["SLOWER"], "lane_change_target_unsafe"
         if ahead < current_ahead + self.lane_change_advantage_m:
             return actions["SLOWER"], "lane_change_no_clear_advantage"
 
+        self._lane_change_return_lane = lane
         self._lane_change_cooldown_remaining = self.lane_change_cooldown_steps
         return action, None
 
@@ -253,7 +266,7 @@ class RiskDriveWrapper(gym.Wrapper):
         target_lane = self._lane_change_target(action, actions, lane)
 
         if self.necessary_lane_changes_only and target_lane is not None:
-            guarded_action, reason = self._strict_lane_change_guard(action, actions)
+            guarded_action, reason = self._disciplined_lane_change_guard(action, actions)
             if reason is not None or guarded_action != action:
                 return guarded_action, reason
             return action, None
@@ -422,8 +435,9 @@ class RiskDriveWrapper(gym.Wrapper):
         }
         info["lane_change_guard"] = {
             "enabled": self.necessary_lane_changes_only,
-            "strict": self.necessary_lane_changes_only,
+            "disciplined": self.necessary_lane_changes_only,
             "cooldown_remaining": self._lane_change_cooldown_remaining,
+            "return_lane": self._lane_change_return_lane,
         }
         if terminated or truncated:
             episode_metrics = metrics.to_dict(

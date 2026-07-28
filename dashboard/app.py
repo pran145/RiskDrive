@@ -256,7 +256,7 @@ with st.sidebar:
         demo_scenarios,
         index=demo_scenarios.index("flow_challenge"),
     )
-    seed = st.number_input("Traffic seed", min_value=0, value=50_000, step=1)
+    seed = st.number_input("Traffic seed", min_value=0, value=50_002, step=1)
     frame_delay = st.slider("Replay delay", 0.0, 0.15, 0.03, 0.01)
     safety_shield = st.checkbox(
         "Emergency braking guard",
@@ -266,8 +266,8 @@ with st.sidebar:
     st.markdown(
         """
         <div class="guard-card">
-          <div class="guard-label">STRICT LANE GUARD</div>
-          <div class="guard-value">Necessary changes only</div>
+          <div class="guard-label">DISCIPLINED LANE CONTROL</div>
+          <div class="guard-value">Pass only when blocked</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -323,7 +323,7 @@ with st.sidebar:
 telemetry_columns = st.columns(4)
 telemetry_columns[0].metric("AI model", agent_name.removesuffix(".zip"))
 telemetry_columns[1].metric("Scenario", scenario_name.replace("_", " ").title())
-telemetry_columns[2].metric("Lane policy", "Strict necessity")
+telemetry_columns[2].metric("Lane policy", "Pass + safe return")
 telemetry_columns[3].metric("Traffic direction", "Forward only")
 
 st.write("")
@@ -391,7 +391,7 @@ else:
           <div class="cockpit-road">╱│╲</div>
           <div class="cockpit-state">Select a seed and start the autonomy replay</div>
           <div style="color:#8f9aaa;margin-top:8px;">
-            Blue path guidance • same-direction traffic • strict lane-change filtering
+            Blue path guidance • same-direction traffic • disciplined passing
           </div>
         </div>
         """,
@@ -407,10 +407,10 @@ else:
             """,
             unsafe_allow_html=True,
         )
-        st.metric("Minimum front clearance", "35 m")
-        st.metric("Minimum rear clearance", "30 m")
-        st.metric("Target-lane TTC", "≥ 6 s")
-        st.metric("Lane-change cooldown", "5 s")
+        st.metric("Minimum front clearance", "25 m")
+        st.metric("Minimum rear clearance", "18 m")
+        st.metric("Target-lane TTC", "≥ 4 s")
+        st.metric("Lane-change cooldown", "2.4 s")
     if not model_files:
         metrics_column.warning(
             "No trained .zip models found yet. The rule-based baseline is ready to run."

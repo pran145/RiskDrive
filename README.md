@@ -360,13 +360,15 @@ agent, scenario, and traffic seed to replay comparable episodes. Reward sliders
 change how an episode is **scored**; they do not retrain a loaded model.
 Lane-safety observations are detected from the saved model automatically.
 
-Dashboard replays enable a strict runtime lane-change guard. It rejects a
-learned lane-change request unless the current lane is blocked, the destination
-has at least 35 m of front clearance and 30 m of rear clearance, time-to-
-collision margins are at least 6 seconds, and the new lane offers a clear
-advantage. A five-second cooldown prevents weaving. Guard interventions are
-displayed separately so the filtered demo is not confused with raw-policy
-performance; the reported 92.8% final test remains an unshielded result.
+Dashboard replays enable disciplined runtime lane control. The guard allows a
+pass only when the current lane is blocked, the destination has at least 25 m
+of front clearance and 18 m of rear clearance, time-to-collision margins are
+at least 4 seconds, and the new lane offers a clear advantage. It then permits
+one safe return to the original lane. A 2.4-second cooldown prevents weaving
+without forcing the vehicle to stay in one lane for the full episode. Guard
+interventions are displayed separately so the filtered demo is not confused
+with raw-policy performance; the reported 92.8% final test remains an
+unshielded result.
 The default dashboard scenario is `flow_challenge`. All vehicles travel in
 the same world direction. Dashboard replays use a roadside camera that remains
 fixed while traffic moves left-to-right, then cuts to the next highway section

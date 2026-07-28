@@ -93,7 +93,7 @@ def test_safety_shield_rejects_lane_change_into_close_vehicle() -> None:
         env.close()
 
 
-def test_strict_lane_guard_rejects_unnecessary_lane_change() -> None:
+def test_disciplined_lane_guard_rejects_unnecessary_lane_change() -> None:
     env = make_env(
         "same_direction_flow",
         "safety_v2",
@@ -117,12 +117,12 @@ def test_strict_lane_guard_rejects_unnecessary_lane_change() -> None:
         assert info["safety_shield"]["intervened"] is True
         assert info["safety_shield"]["reason"] == "lane_change_not_necessary"
         assert info["safety_shield"]["effective_action"] == idle
-        assert info["lane_change_guard"]["strict"] is True
+        assert info["lane_change_guard"]["disciplined"] is True
     finally:
         env.close()
 
 
-def test_strict_lane_guard_allows_required_change_into_clear_lane() -> None:
+def test_disciplined_lane_guard_allows_required_change_into_clear_lane() -> None:
     env = make_env(
         "same_direction_flow",
         "safety_v2",
@@ -158,6 +158,57 @@ def test_strict_lane_guard_allows_required_change_into_clear_lane() -> None:
         assert info["safety_shield"]["intervened"] is False
         assert info["safety_shield"]["effective_action"] == lane_left
         assert info["lane_change_guard"]["cooldown_remaining"] > 0
+        assert info["lane_change_guard"]["return_lane"] == current_lane
+    finally:
+        env.close()
+
+
+def test_disciplined_lane_guard_allows_one_safe_return_after_pass() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        necessary_lane_changes_only=True,
+    )
+    try:
+        _observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        original_lane = int(ego.lane_index[2])
+        current_lane_vehicles = [
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego and int(vehicle.lane_index[2]) == original_lane
+        ]
+        lead_vehicle = current_lane_vehicles[0]
+        lead_vehicle.position[0] = ego.position[0] + 18.0
+        lead_vehicle.speed = ego.speed - 8.0
+        for index, vehicle in enumerate(current_lane_vehicles[1:]):
+            vehicle.position[0] = ego.position[0] + 100.0 + index * 10.0
+            vehicle.speed = ego.speed
+        for index, vehicle in enumerate(highway.road.vehicles):
+            if vehicle is ego or int(vehicle.lane_index[2]) != original_lane - 1:
+                continue
+            direction = 1.0 if index % 2 == 0 else -1.0
+            vehicle.position[0] = ego.position[0] + direction * (80.0 + index * 5.0)
+            vehicle.speed = ego.speed
+
+        lane_left = highway.action_type.actions_indexes["LANE_LEFT"]
+        lane_right = highway.action_type.actions_indexes["LANE_RIGHT"]
+        idle = highway.action_type.actions_indexes["IDLE"]
+        env.step(lane_left)
+
+        for index, vehicle in enumerate(current_lane_vehicles):
+            direction = 1.0 if index % 2 == 0 else -1.0
+            vehicle.position[0] = ego.position[0] + direction * (80.0 + index * 5.0)
+            vehicle.speed = ego.speed
+        for _ in range(env.lane_change_cooldown_steps + 2):
+            env.step(idle)
+
+        _observation, _reward, _terminated, _truncated, info = env.step(lane_right)
+
+        assert info["safety_shield"]["intervened"] is False
+        assert info["safety_shield"]["effective_action"] == lane_right
+        assert info["lane_change_guard"]["return_lane"] is None
     finally:
         env.close()
 
