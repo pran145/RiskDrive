@@ -111,12 +111,10 @@ def test_hazard_profile_resolves_relative_to_ego() -> None:
 def test_mixed_hazard_is_additive_and_keeps_original_scenarios_unchanged() -> None:
     mixed = TRAFFIC_SCENARIOS["hazard_mixed"]
 
-    assert mixed.variants == (
-        "hazard_broken_avoidance",
-        "hazard_broken_avoidance",
-        "hazard_solid_stop",
-        "hazard_solid_stop",
-        "hazard_solid_emergency",
+    assert mixed.variants == ()
+    assert mixed.hazard_appearance_modes == (
+        "persistent_rockfall",
+        "sudden_rockfall",
     )
     assert mixed.flow_variants == (
         "flow_easy",
@@ -152,7 +150,13 @@ def test_hazard_flow_levels_inherit_existing_flow_without_mutating_it(
     assert combined.vehicles_count == flow.vehicles_count
     assert combined.vehicles_density == flow.vehicles_density
     assert combined.traffic_speed_range_mps == flow.traffic_speed_range_mps
-    assert combined.variants == TRAFFIC_SCENARIOS["hazard_mixed"].variants
+    assert combined.variants == (
+        "hazard_broken_avoidance",
+        "hazard_broken_avoidance",
+        "hazard_solid_stop",
+        "hazard_solid_stop",
+        "hazard_solid_emergency",
+    )
     assert combined.dynamic_hazard is True
     assert flow.dynamic_hazard is False
 
@@ -160,19 +164,14 @@ def test_hazard_flow_levels_inherit_existing_flow_without_mutating_it(
 def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
     env = make_env("hazard_mixed")
     expected_profiles = {
-        "hazard_broken_avoidance": (
+        "persistent_rockfall": (
             "all_broken",
-            "rockfall_flow_distant",
-            "distant",
+            "rockfall_flow_persistent",
+            "persistent",
         ),
-        "hazard_solid_stop": (
-            "all_solid",
-            "landslide_flow_distant",
-            "distant",
-        ),
-        "hazard_solid_emergency": (
-            "all_solid",
-            "rockfall_solid_emergency",
+        "sudden_rockfall": (
+            "all_broken",
+            "rockfall_flow_sudden",
             "sudden",
         ),
     }
@@ -187,7 +186,8 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             activation_time = info["hazard_event"]["activation_time_s"]
             selected_by_seed[seed] = (selected, flow, activation_time)
             assert env.highway.config["road_profile"] == expected_profiles[selected][0]
-            if expected_profiles[selected][2] == "distant":
+            assert info["hazard_event"]["appearance_mode"] == selected
+            if expected_profiles[selected][2] == "persistent":
                 assert env.highway.pending_hazard_profile is None
                 assert env.highway.config["hazard_profile"] == (
                     expected_profiles[selected][1]
@@ -220,7 +220,15 @@ def test_mixed_hazard_samples_all_variants_reproducibly() -> None:
             "flow_moderate",
             "flow_challenge",
         }
-        assert len(distant_positions) >= 10
+        mode_counts = {
+            mode: sum(
+                selected == mode
+                for selected, _flow, _activation in selected_by_seed.values()
+            )
+            for mode in expected_profiles
+        }
+        assert all(8 <= count <= 22 for count in mode_counts.values())
+        assert len(distant_positions) >= 8
         assert len(distant_lane_layouts) >= 3
 
         for seed, expected in selected_by_seed.items():
@@ -240,7 +248,7 @@ def test_distant_flow_hazard_enters_sensor_range_and_triggers_early_plan() -> No
         for seed in range(30):
             _observation, info = env.reset(seed=seed)
             if (
-                info["scenario_variant"] == "hazard_broken_avoidance"
+                info["scenario_variant"] == "persistent_rockfall"
                 and env.highway.hazard_field.hazards[0].blocks_lane(1)
             ):
                 break
@@ -299,6 +307,34 @@ def test_sudden_hazard_waits_for_warmup_and_has_recovery_phase() -> None:
         env.close()
 
 
+def test_mixed_sudden_rockfall_keeps_all_flow_vehicles() -> None:
+    env = make_env("hazard_mixed")
+    try:
+        for seed in range(30):
+            observation, info = env.reset(seed=seed)
+            if info["scenario_variant"] == "sudden_rockfall":
+                break
+        else:
+            raise AssertionError("No sudden rockfall mode sampled.")
+
+        initial_vehicle_count = len(env.highway.road.vehicles)
+        policy = HazardAwareRuleBasedPolicy()
+        for _step in range(100):
+            action = policy.action(observation, env)
+            observation, _reward, terminated, truncated, info = env.step(action)
+            assert len(env.highway.road.vehicles) == initial_vehicle_count
+            if info["hazard_event"]["activated_at_s"] is not None:
+                break
+            assert not (terminated or truncated)
+
+        assert info["hazard_event"]["appearance_mode"] == "sudden_rockfall"
+        assert info["hazard_event"]["activated_at_s"] is not None
+        assert info["hazard_event"]["corridor_vehicles_removed"] == 0
+        assert info["hazard_event"]["blocked_lanes"] in ([0], [1], [2])
+    finally:
+        env.close()
+
+
 def test_other_traffic_diverts_before_ego_directly_detects_rockfall() -> None:
     result, _frames = run_episode(
         HazardAwareRuleBasedPolicy(),
@@ -309,13 +345,34 @@ def test_other_traffic_diverts_before_ego_directly_detects_rockfall() -> None:
         necessary_lane_changes_only=True,
     )
 
-    assert result.metrics["scenario_variant"] == "hazard_broken_avoidance"
+    assert result.metrics["scenario_variant"] == "persistent_rockfall"
     assert result.metrics["hazard_first_detected_distance_m"] >= 290.0
     assert result.metrics["hazard_first_traffic_cue_distance_m"] > (
         result.metrics["hazard_first_detected_distance_m"]
     )
     assert result.metrics["traffic_hazard_diversions"] >= 1
     assert result.metrics["collision"] is False
+    assert result.metrics["success"] is True
+
+
+@pytest.mark.parametrize("seed", (3, 8, 13))
+def test_mixed_rockfall_modes_avoid_collision_or_stop_safely(seed: int) -> None:
+    result, _frames = run_episode(
+        HazardAwareRuleBasedPolicy(),
+        scenario="hazard_mixed",
+        reward_profile="safety_v2",
+        seed=seed,
+        safety_shield=True,
+        necessary_lane_changes_only=True,
+    )
+
+    assert result.metrics["scenario_variant"] in {
+        "persistent_rockfall",
+        "sudden_rockfall",
+    }
+    assert result.metrics["collision"] is False
+    assert result.metrics["hazard_collision"] is False
+    assert result.metrics["hazard_objective_completed"] is True
     assert result.metrics["success"] is True
 
 

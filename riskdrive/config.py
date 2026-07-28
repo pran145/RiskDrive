@@ -106,6 +106,7 @@ class TrafficScenario:
     road_profile: str = "mixed_markings"
     hazard_profile: str = "none"
     variants: tuple[str, ...] = ()
+    hazard_appearance_modes: tuple[str, ...] = ()
     flow_variants: tuple[str, ...] = ()
     dynamic_hazard: bool = False
     hazard_warmup_seconds: tuple[float, float] = (0.0, 0.0)
@@ -364,7 +365,10 @@ TRAFFIC_SCENARIOS.update(
             vehicles_density=0.65,
             initial_lane_id=1,
             traffic_speed_range_mps=(22.0, 28.0),
-            variants=FLOW_HAZARD_VARIANTS,
+            hazard_appearance_modes=(
+                "persistent_rockfall",
+                "sudden_rockfall",
+            ),
             flow_variants=(
                 "flow_easy",
                 "flow_light",
@@ -379,8 +383,8 @@ TRAFFIC_SCENARIOS.update(
                 "riskdrive.road_environment.HazardAwareIDMVehicle"
             ),
             description=(
-                "A seeded composite that samples both a flow difficulty and a "
-                "natural-road hazard after a normal-flow warmup."
+                "A seeded composite that samples a flow difficulty and then "
+                "chooses equally between persistent and sudden rockfall."
             ),
         ),
     }
@@ -476,6 +480,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "traffic_speed_range_mps": scenario.traffic_speed_range_mps,
         "road_profile": scenario.road_profile,
         "hazard_profile": scenario.hazard_profile,
+        "hazard_appearance_modes": scenario.hazard_appearance_modes,
         "dynamic_hazard": scenario.dynamic_hazard,
         "hazard_warmup_seconds": scenario.hazard_warmup_seconds,
         "hazard_recovery_seconds": scenario.hazard_recovery_seconds,
@@ -513,7 +518,30 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
             "lateral": True,
         },
     }
-    if scenario.variants:
+    if scenario.hazard_appearance_modes:
+        appearance_profiles = {
+            "persistent_rockfall": (
+                "all_broken",
+                "rockfall_flow_persistent",
+                "static",
+            ),
+            "sudden_rockfall": (
+                "all_broken",
+                "rockfall_flow_sudden",
+                "sudden",
+            ),
+        }
+        config["scenario_variants"] = tuple(
+            {
+                "name": appearance_mode,
+                "appearance_mode": appearance_mode,
+                "road_profile": appearance_profiles[appearance_mode][0],
+                "hazard_profile": appearance_profiles[appearance_mode][1],
+                "spawn_mode": appearance_profiles[appearance_mode][2],
+            }
+            for appearance_mode in scenario.hazard_appearance_modes
+        )
+    elif scenario.variants:
         flow_profile_overrides = {
             "hazard_broken_avoidance": (
                 "rockfall_flow_distant",

@@ -509,6 +509,20 @@ class RiskDriveWrapper(gym.Wrapper):
 
         indexes = self._action_indexes()
         state = self._state()
+        hazard = self._hazard_snapshot(state)
+        ego_target_lane = int(self.highway.vehicle.target_lane_index[2])
+        if (
+            hazard.detected
+            and ego_target_lane != state.lane
+            and hazard.lane_blocked[ego_target_lane]
+            and not hazard.lane_blocked[state.lane]
+        ):
+            self.highway.vehicle.target_lane_index = (
+                self.highway.vehicle.lane_index
+            )
+            if self.lane_change.active:
+                self.lane_change.cancel()
+            self._lane_change_return_lane = None
         requested_direction = self._direction_for_action(requested_action)
         requested_boundary = (
             self._boundary(requested_direction)
@@ -518,7 +532,6 @@ class RiskDriveWrapper(gym.Wrapper):
         request_accepted = False
         request_rejected = False
         existing_update = self._advance_lane_change(state)
-        hazard = self._hazard_snapshot(state)
         hazard_blocks_current_lane = (
             hazard.detected and isfinite(hazard.current_lane_distance_m)
         )
@@ -806,7 +819,7 @@ class RiskDriveWrapper(gym.Wrapper):
         )
         safe_hazard_stop = (
             hazard.detected
-            and hazard.all_lanes_blocked
+            and isfinite(hazard.current_lane_distance_m)
             and current.speed <= 1.0
             and hazard.current_lane_distance_m > 0.0
             and not hazard_collision

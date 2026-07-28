@@ -371,6 +371,33 @@ HAZARD_PROFILES: dict[str, HazardProfile] = {
             ),
         ),
     ),
+    "rockfall_flow_persistent": HazardProfile(
+        "rockfall_flow_persistent",
+        (
+            HazardSpawn(
+                identifier="persistent-flow-rockfall",
+                kind=HazardKind.ROCKFALL,
+                distance_ahead_m=550.0,
+                blocked_lanes=(1,),
+                distance_range_m=(450.0, 650.0),
+                blocked_lane_options=((0,), (1,), (2,)),
+            ),
+        ),
+    ),
+    "rockfall_flow_sudden": HazardProfile(
+        "rockfall_flow_sudden",
+        (
+            HazardSpawn(
+                identifier="sudden-flow-rockfall",
+                kind=HazardKind.ROCKFALL,
+                distance_ahead_m=145.0,
+                blocked_lanes=(1,),
+                distance_range_m=(110.0, 180.0),
+                blocked_lane_options=((0,), (1,), (2,)),
+                dynamic=True,
+            ),
+        ),
+    ),
     "landslide_flow_distant": HazardProfile(
         "landslide_flow_distant",
         (

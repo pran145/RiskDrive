@@ -373,6 +373,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             {
                 "road_profile": "mixed_markings",
                 "hazard_profile": "none",
+                "hazard_appearance_modes": (),
                 "scenario_variants": (),
                 "flow_variants": (),
                 "dynamic_hazard": False,
@@ -419,6 +420,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
 
         variants = tuple(self.config.get("scenario_variants", ()))
         self.active_scenario_variant: str | None = None
+        self.hazard_appearance_mode: str | None = None
         planned_hazard_profile: str | None = None
         hazard_spawn_mode = "static"
         if variants:
@@ -427,6 +429,9 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             planned_hazard_profile = str(selected["hazard_profile"])
             hazard_spawn_mode = str(selected.get("spawn_mode", "static"))
             self.active_scenario_variant = str(selected["name"])
+            self.hazard_appearance_mode = str(
+                selected.get("appearance_mode", selected["name"])
+            )
 
         self.dynamic_hazard_enabled = bool(self.config.get("dynamic_hazard", False))
         self.pending_hazard_profile = (
@@ -607,6 +612,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             "phase": self.hazard_phase,
             "flow_variant": self.active_flow_variant,
             "hazard_variant": self.active_scenario_variant,
+            "appearance_mode": self.hazard_appearance_mode,
             "activation_time_s": self.hazard_activation_time_s,
             "activated_at_s": self.hazard_activated_at_s,
             "resolved_at_s": self.hazard_resolved_at_s,
