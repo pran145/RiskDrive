@@ -11,7 +11,9 @@ from highway_env.road.lane import LineType, StraightLane
 from highway_env.road.road import Road, RoadNetwork
 from highway_env.utils import near_split
 from highway_env.vehicle.kinematics import Vehicle
+from highway_env.vehicle.objects import Obstacle
 
+from riskdrive.hazards import HAZARD_PROFILES, HazardField, HazardProfile, RoadHazard
 from riskdrive.road_rules import BoundaryType, RoadBoundary, RoadZone
 
 
@@ -62,6 +64,12 @@ ROAD_PROFILES: dict[str, RoadProfile] = {
             RoadSegment(0.0, 10_000.0, BoundaryType.BROKEN_WHITE),
         ),
     ),
+    "all_solid": RoadProfile(
+        name="all_solid",
+        segments=(
+            RoadSegment(0.0, 10_000.0, BoundaryType.SOLID_WHITE),
+        ),
+    ),
     "mixed_markings": RoadProfile(
         name="mixed_markings",
         segments=(
@@ -77,6 +85,22 @@ ROAD_PROFILES: dict[str, RoadProfile] = {
         ),
     ),
 }
+
+
+class HazardObstacle(Obstacle):
+    """A collidable simulator object linked to semantic hazard metadata."""
+
+    def __init__(
+        self,
+        road: Road,
+        hazard: RoadHazard,
+        position: np.ndarray,
+        heading: float,
+    ) -> None:
+        self.LENGTH = hazard.length_m
+        self.WIDTH = hazard.width_m
+        self.riskdrive_hazard = hazard
+        super().__init__(road, position, heading, speed=0.0)
 
 
 def _visual_line_type(marking: BoundaryType) -> int:
@@ -100,6 +124,7 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
         config.update(
             {
                 "road_profile": "mixed_markings",
+                "hazard_profile": "none",
                 "speed_limit": 30.0,
             }
         )
@@ -112,6 +137,14 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
             return ROAD_PROFILES[profile_name]
         except KeyError as error:
             raise ValueError(f"Unknown road profile: {profile_name}") from error
+
+    @property
+    def hazard_profile(self) -> HazardProfile:
+        profile_name = str(self.config["hazard_profile"])
+        try:
+            return HAZARD_PROFILES[profile_name]
+        except KeyError as error:
+            raise ValueError(f"Unknown hazard profile: {profile_name}") from error
 
     def _create_road(self) -> None:
         network = RoadNetwork()
@@ -186,6 +219,56 @@ class RiskDriveHighwayEnv(HighwayEnvFast):
                 )
                 other.randomize_behavior()
                 self.road.vehicles.append(other)
+
+        self._create_hazards()
+
+    def _lane_index_at(self, x_m: float, lane_id: int) -> tuple[str, str, int]:
+        segment = self.road_profile.segment_at(x_m)
+        segment_index = self.road_profile.segments.index(segment)
+        return (f"s{segment_index}", f"s{segment_index + 1}", lane_id)
+
+    def _create_hazards(self) -> None:
+        """Resolve profile-relative hazards and create physical colliders."""
+
+        ego_x = float(self.vehicle.position[0])
+        lane_count = int(self.config["lanes_count"])
+        self.hazard_field = HazardField.resolve(
+            self.hazard_profile,
+            ego_x_m=ego_x,
+            lane_count=lane_count,
+        )
+        for hazard in self.hazard_field.hazards:
+            for lane_id in hazard.blocked_lanes:
+                lane_index = self._lane_index_at(hazard.center_m, lane_id)
+                lane = self.road.network.get_lane(lane_index)
+                longitudinal = hazard.center_m - float(lane.start[0])
+                obstacle = HazardObstacle(
+                    self.road,
+                    hazard,
+                    lane.position(longitudinal, 0.0),
+                    lane.heading_at(longitudinal),
+                )
+                self.road.objects.append(obstacle)
+
+    def hazard_context(
+        self,
+        *,
+        x_m: float,
+        speed_mps: float,
+        current_lane: int,
+        emergency_deceleration_mps2: float,
+        stopping_buffer_m: float,
+    ) -> dict:
+        """Return JSON-ready hazard sensing for telemetry and dashboards."""
+
+        return self.hazard_field.snapshot(
+            x_m=x_m,
+            speed_mps=speed_mps,
+            current_lane=current_lane,
+            lane_count=int(self.config["lanes_count"]),
+            emergency_deceleration_mps2=emergency_deceleration_mps2,
+            stopping_buffer_m=stopping_buffer_m,
+        ).to_dict()
 
     def boundary_at(
         self,

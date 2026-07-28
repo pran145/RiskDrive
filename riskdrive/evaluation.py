@@ -149,6 +149,12 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "shield_interventions_per_episode": mean("shield_interventions"),
         "emergency_brake_steps_per_episode": mean("emergency_brake_steps"),
         "emergency_steers_per_episode": mean("emergency_steers"),
+        "hazard_exposure_steps_per_episode": mean("hazard_exposure_steps"),
+        "safe_hazard_stops_per_episode": mean("safe_hazard_stops"),
+        "emergency_hazard_escapes_per_episode": mean(
+            "emergency_hazard_escapes"
+        ),
+        "hazard_collision_rate": mean("hazard_collision"),
         "hard_brakes_per_episode": mean("hard_brakes"),
         "average_return": mean("return"),
     }

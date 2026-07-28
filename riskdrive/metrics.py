@@ -35,6 +35,11 @@ class EpisodeMetrics:
     shield_interventions: int = 0
     emergency_brake_steps: int = 0
     emergency_steers: int = 0
+    hazard_exposure_steps: int = 0
+    safe_hazard_stops: int = 0
+    emergency_hazard_escapes: int = 0
+    hazard_collision: bool = False
+    hazard_objective_completed: bool = False
     near_collisions: int = 0
     hard_brakes: int = 0
     collision: bool = False
@@ -49,6 +54,9 @@ class EpisodeMetrics:
         duration = self.steps / policy_frequency if policy_frequency else 0.0
         average_speed = self.speed_sum / max(self.steps, 1)
         speed_requirement_met = average_speed >= minimum_success_speed_mps
+        hazard_success = (
+            self.hazard_objective_completed and not self.hazard_collision
+        )
         return {
             "return": self.return_value,
             "steps": self.steps,
@@ -65,6 +73,11 @@ class EpisodeMetrics:
             "shield_interventions": self.shield_interventions,
             "emergency_brake_steps": self.emergency_brake_steps,
             "emergency_steers": self.emergency_steers,
+            "hazard_exposure_steps": self.hazard_exposure_steps,
+            "safe_hazard_stops": self.safe_hazard_stops,
+            "emergency_hazard_escapes": self.emergency_hazard_escapes,
+            "hazard_collision": self.hazard_collision,
+            "hazard_objective_completed": self.hazard_objective_completed,
             "near_collisions": self.near_collisions,
             "hard_brakes": self.hard_brakes,
             "collision": self.collision,
@@ -72,7 +85,7 @@ class EpisodeMetrics:
             "speed_requirement_met": speed_requirement_met,
             "success": horizon_completed
             and not self.collision
-            and speed_requirement_met,
+            and (speed_requirement_met or hazard_success),
         }
 
 

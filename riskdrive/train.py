@@ -19,6 +19,8 @@ from riskdrive.checkpointing import SafetyEvalCallback
 from riskdrive.config import (
     FLOW_CURRICULUM_LEVELS,
     FLOW_PROMOTION_THRESHOLDS,
+    HAZARD_CURRICULUM_LEVELS,
+    HAZARD_PROMOTION_THRESHOLDS,
     LEGACY_CURRICULUM_LEVELS,
     OBSERVATION_MODES,
     REWARD_PROFILES,
@@ -134,6 +136,51 @@ def combine_callbacks(
     if len(callbacks) == 1:
         return callbacks[0]
     return CallbackList(callbacks)
+
+
+def curriculum_promotion_checks(
+    scenario: str,
+    summary: dict[str, Any],
+    target_success_rate: float,
+) -> dict[str, bool]:
+    """Return explicit promotion checks, including hazard-specific behavior."""
+
+    checks = {
+        "success_rate": float(summary["success_rate"]) >= target_success_rate,
+    }
+    if scenario.startswith("hazard_"):
+        checks["zero_collisions"] = float(summary["collision_rate"]) == 0.0
+    if scenario == "hazard_broken_avoidance":
+        checks.update(
+            {
+                "disciplined_lane_requests": float(
+                    summary["rejected_lane_change_requests_per_episode"]
+                )
+                <= 1.0,
+                "ordinary_avoidance": float(
+                    summary["emergency_hazard_escapes_per_episode"]
+                )
+                == 0.0,
+            }
+        )
+    elif scenario == "hazard_solid_stop":
+        checks.update(
+            {
+                "safe_stop_rate": float(
+                    summary["safe_hazard_stops_per_episode"]
+                )
+                >= target_success_rate,
+                "no_emergency_escape": float(
+                    summary["emergency_hazard_escapes_per_episode"]
+                )
+                == 0.0,
+            }
+        )
+    elif scenario == "hazard_solid_emergency":
+        checks["verified_escape_rate"] = float(
+            summary["emergency_hazard_escapes_per_episode"]
+        ) >= target_success_rate
+    return checks
 
 
 def train_direct(
@@ -281,13 +328,19 @@ def train_curriculum(
                     observation_mode=observation_mode,
                 )
                 level_summary = summarize(evaluation)
-                promoted = level_summary["success_rate"] >= promotion_success_rate
+                promotion_checks = curriculum_promotion_checks(
+                    scenario,
+                    level_summary,
+                    promotion_success_rate,
+                )
+                promoted = all(promotion_checks.values())
                 attempts.append(
                     {
                         "block": block,
                         "checkpoint": f"{block_checkpoint}.zip",
                         "evaluation": level_summary,
                         "target_success_rate": promotion_success_rate,
+                        "promotion_checks": promotion_checks,
                     }
                 )
                 if promoted:
@@ -387,9 +440,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--curriculum-kind",
-        choices=("flow", "legacy"),
+        choices=("flow", "hazard", "legacy"),
         default="flow",
-        help="Flow uses the same-direction 80%%→95%% safety curriculum.",
+        help=(
+            "Flow uses same-direction traffic; hazard progresses from legal "
+            "avoidance to emergency solid-line escape."
+        ),
     )
     parser.add_argument(
         "--steps",
@@ -541,19 +597,18 @@ def main() -> None:
     if args.resume_replay_buffer is not None and args.resume_model is None:
         raise SystemExit("--resume-replay-buffer requires --resume-model.")
 
-    curriculum_levels = (
-        FLOW_CURRICULUM_LEVELS
-        if args.curriculum_kind == "flow"
-        else LEGACY_CURRICULUM_LEVELS
-    )
-    promotion_thresholds = (
-        dict(FLOW_PROMOTION_THRESHOLDS)
-        if args.curriculum_kind == "flow"
-        else {
+    if args.curriculum_kind == "flow":
+        curriculum_levels = FLOW_CURRICULUM_LEVELS
+        promotion_thresholds = dict(FLOW_PROMOTION_THRESHOLDS)
+    elif args.curriculum_kind == "hazard":
+        curriculum_levels = HAZARD_CURRICULUM_LEVELS
+        promotion_thresholds = dict(HAZARD_PROMOTION_THRESHOLDS)
+    else:
+        curriculum_levels = LEGACY_CURRICULUM_LEVELS
+        promotion_thresholds = {
             scenario: args.promotion_success_rate
             for scenario in curriculum_levels
         }
-    )
     default_run_name = (
         f"direct_{args.scenario}_{args.profile}_{args.observation_mode}_seed{args.seed}"
         if args.mode == "direct"

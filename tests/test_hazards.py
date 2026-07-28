@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import pytest
+
+from riskdrive.config import (
+    HAZARD_CURRICULUM_LEVELS,
+    HAZARD_PROMOTION_THRESHOLDS,
+)
+from riskdrive.environment import make_env
+from riskdrive.hazards import HAZARD_PROFILES, HazardField, HazardKind
+from riskdrive.observation import RoadObservationEncoder
+from riskdrive.road_rules import BoundaryType
+from riskdrive.train import curriculum_promotion_checks
+
+
+def test_hazard_curriculum_reaches_emergency_escape_last() -> None:
+    assert HAZARD_CURRICULUM_LEVELS == (
+        "hazard_broken_avoidance",
+        "hazard_solid_stop",
+        "hazard_solid_emergency",
+    )
+    assert [
+        HAZARD_PROMOTION_THRESHOLDS[level]
+        for level in HAZARD_CURRICULUM_LEVELS
+    ] == [0.85, 0.90, 0.95]
+
+
+def test_hazard_promotion_rejects_success_with_lane_request_spam() -> None:
+    summary = {
+        "success_rate": 1.0,
+        "collision_rate": 0.0,
+        "rejected_lane_change_requests_per_episode": 40.0,
+        "emergency_hazard_escapes_per_episode": 0.0,
+    }
+
+    checks = curriculum_promotion_checks(
+        "hazard_broken_avoidance",
+        summary,
+        0.85,
+    )
+
+    assert checks["success_rate"] is True
+    assert checks["zero_collisions"] is True
+    assert checks["disciplined_lane_requests"] is False
+    assert all(checks.values()) is False
+
+
+def test_hazard_profile_resolves_relative_to_ego() -> None:
+    field = HazardField.resolve(
+        HAZARD_PROFILES["rockfall_broken_avoidance"],
+        ego_x_m=100.0,
+        lane_count=3,
+    )
+
+    assert len(field.hazards) == 1
+    hazard = field.hazards[0]
+    assert hazard.kind is HazardKind.ROCKFALL
+    assert hazard.center_m == pytest.approx(290.0)
+    assert hazard.blocked_lanes == (1,)
+    assert field.nearest_distance(x_m=100.0, lane=0) == float("inf")
+    assert field.nearest_distance(x_m=100.0, lane=1) == pytest.approx(187.0)
+
+
+def test_distant_rockfall_allows_signaled_broken_line_avoidance() -> None:
+    env = make_env("hazard_broken_avoidance")
+    try:
+        observation, info = env.reset(seed=4)
+        actions = env._action_indexes()
+        encoder = RoadObservationEncoder()
+        hazard_features = dict(
+            zip(
+                encoder.feature_names,
+                observation[-encoder.size :],
+                strict=True,
+            )
+        )
+
+        assert info["hazard_context"]["kind"] == "rockfall"
+        assert info["hazard_context"]["lane_blocked"] == [False, True, False]
+        assert hazard_features["hazard_detected"] == 1.0
+        assert hazard_features["hazard_kind_rockfall"] == 1.0
+        assert hazard_features["hazard_lane_1_blocked"] == 1.0
+        assert 0.0 < hazard_features["hazard_current_lane_distance"] < 1.0
+        assert env._boundary(-1).marking is BoundaryType.BROKEN_WHITE
+
+        _observation, _reward, terminated, truncated, info = env.step(
+            actions["LANE_LEFT"]
+        )
+        assert not terminated
+        assert not truncated
+        assert info["control"]["lane_change_event"] == "request_accepted"
+        assert info["control"]["safety"]["action"] == "none"
+
+        for _ in range(30):
+            _observation, _reward, terminated, truncated, info = env.step(
+                actions["IDLE"]
+            )
+            if terminated or truncated or env.highway.vehicle.lane_index[2] == 0:
+                break
+
+        assert env.highway.vehicle.lane_index[2] == 0
+        assert env.highway.vehicle.crashed is False
+        assert env.episode_metrics.emergency_hazard_escapes == 0
+        assert env.episode_metrics.hazard_collision is False
+    finally:
+        env.close()
+
+
+def test_full_width_landslide_stops_vehicle_without_crossing_solid_line() -> None:
+    env = make_env("hazard_solid_stop")
+    try:
+        _observation, info = env.reset(seed=5)
+        actions = env._action_indexes()
+
+        assert info["hazard_context"]["kind"] == "landslide"
+        assert info["hazard_context"]["all_lanes_blocked"] is True
+        assert info["hazard_context"]["braking_sufficient"] is True
+        assert env._boundary(-1).marking is BoundaryType.SOLID_WHITE
+
+        _observation, _reward, _terminated, _truncated, info = env.step(
+            actions["IDLE"]
+        )
+        assert info["control"]["safety"]["action"] == "emergency_brake"
+        assert info["control"]["safety"]["reason"] == (
+            "hazard_full_road_blockage_stop"
+        )
+
+        for _ in range(60):
+            if env.highway.vehicle.speed <= 1.0:
+                break
+            _observation, _reward, terminated, truncated, info = env.step(
+                actions["IDLE"]
+            )
+            assert not terminated
+            if truncated:
+                break
+
+        assert env.highway.vehicle.speed <= 1.0
+        assert env.highway.vehicle.lane_index[2] == 1
+        assert env.episode_metrics.safe_hazard_stops == 1
+        assert env.episode_metrics.hazard_objective_completed is True
+        assert env.episode_metrics.emergency_hazard_escapes == 0
+        assert env.episode_metrics.hazard_collision is False
+        assert info["episode_metrics"]["success"] is True
+    finally:
+        env.close()
+
+
+def test_sudden_rockfall_can_trigger_one_safe_solid_line_escape() -> None:
+    env = make_env("hazard_solid_emergency")
+    try:
+        _observation, info = env.reset(seed=6)
+        actions = env._action_indexes()
+
+        assert info["hazard_context"]["braking_sufficient"] is False
+        assert info["hazard_context"]["all_lanes_blocked"] is False
+        assert env._boundary(-1).marking is BoundaryType.SOLID_WHITE
+
+        _observation, _reward, terminated, truncated, info = env.step(
+            actions["IDLE"]
+        )
+        assert not terminated
+        assert not truncated
+        assert info["control"]["safety"]["action"] in {
+            "emergency_steer_left",
+            "emergency_steer_right",
+        }
+        assert info["control"]["safety"]["reason"] == (
+            "hazard_braking_insufficient_adjacent_lane_safer"
+        )
+        assert info["control"]["lane_change_event"] == "ready"
+
+        for _ in range(10):
+            if env.highway.vehicle.lane_index[2] != 1:
+                break
+            _observation, _reward, terminated, truncated, _info = env.step(
+                actions["IDLE"]
+            )
+            assert not terminated
+            assert not truncated
+
+        assert env.highway.vehicle.lane_index[2] in {0, 2}
+        assert env.highway.vehicle.crashed is False
+        assert env.episode_metrics.emergency_hazard_escapes == 1
+        assert env.episode_metrics.hazard_collision is False
+    finally:
+        env.close()

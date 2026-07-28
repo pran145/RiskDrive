@@ -249,7 +249,8 @@ with st.sidebar:
     demo_scenarios = [
         name
         for name in TRAFFIC_SCENARIOS
-        if name.startswith("flow_") or name == "same_direction_flow"
+        if name.startswith(("flow_", "hazard_"))
+        or name == "same_direction_flow"
     ]
     scenario_name = st.selectbox(
         "Traffic scenario",
@@ -393,6 +394,12 @@ if run:
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])
         st.metric("Guard interventions", metrics["shield_interventions"])
+        st.metric("Hazard collisions", int(metrics["hazard_collision"]))
+        st.metric("Safe hazard stops", metrics["safe_hazard_stops"])
+        st.metric(
+            "Emergency hazard escapes",
+            metrics["emergency_hazard_escapes"],
+        )
         st.caption(
             "A guard intervention means the runtime rejected or replaced a requested action."
         )

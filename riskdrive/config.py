@@ -104,6 +104,7 @@ class TrafficScenario:
     initial_lane_id: int | None = None
     traffic_speed_range_mps: tuple[float, float] | None = None
     road_profile: str = "mixed_markings"
+    hazard_profile: str = "none"
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -199,6 +200,39 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         target_speed_mps=20.0,
         description="Held-out lower target speed.",
     ),
+    "hazard_broken_avoidance": TrafficScenario(
+        name="hazard_broken_avoidance",
+        vehicles_count=0,
+        vehicles_density=1.0,
+        initial_lane_id=1,
+        road_profile="all_broken",
+        hazard_profile="rockfall_broken_avoidance",
+        description=(
+            "A distant center-lane rockfall with legal signaled escape lanes."
+        ),
+    ),
+    "hazard_solid_stop": TrafficScenario(
+        name="hazard_solid_stop",
+        vehicles_count=0,
+        vehicles_density=1.0,
+        initial_lane_id=1,
+        road_profile="all_solid",
+        hazard_profile="landslide_solid_stop",
+        description=(
+            "A full-road landslide on solid markings with enough room to stop."
+        ),
+    ),
+    "hazard_solid_emergency": TrafficScenario(
+        name="hazard_solid_emergency",
+        vehicles_count=0,
+        vehicles_density=1.0,
+        initial_lane_id=1,
+        road_profile="all_solid",
+        hazard_profile="rockfall_solid_emergency",
+        description=(
+            "A sudden center-lane rockfall requiring one verified emergency escape."
+        ),
+    ),
 }
 
 LEGACY_CURRICULUM_LEVELS: tuple[str, ...] = (
@@ -223,6 +257,18 @@ FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
     "flow_moderate": 0.90,
     "same_direction_flow": 0.93,
     "flow_challenge": 0.95,
+}
+
+HAZARD_CURRICULUM_LEVELS: tuple[str, ...] = (
+    "hazard_broken_avoidance",
+    "hazard_solid_stop",
+    "hazard_solid_emergency",
+)
+
+HAZARD_PROMOTION_THRESHOLDS: dict[str, float] = {
+    "hazard_broken_avoidance": 0.85,
+    "hazard_solid_stop": 0.90,
+    "hazard_solid_emergency": 0.95,
 }
 
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
@@ -256,6 +302,7 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
         "policy_frequency": 5,
         "other_vehicles_type": scenario.other_vehicles_type,
         "road_profile": scenario.road_profile,
+        "hazard_profile": scenario.hazard_profile,
         "observation": {
             "type": "Kinematics",
             "vehicles_count": 10,

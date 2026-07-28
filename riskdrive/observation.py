@@ -13,6 +13,7 @@ from riskdrive.control import (
     LaneChangePhase,
     SafetyAction,
 )
+from riskdrive.hazards import HazardKind, HazardSnapshot
 from riskdrive.road_rules import (
     BoundaryType,
     RoadBoundary,
@@ -24,6 +25,7 @@ BOUNDARY_TYPES = tuple(BoundaryType)
 ROAD_ZONES = tuple(RoadZone)
 LANE_CHANGE_PHASES = tuple(LaneChangePhase)
 SAFETY_ACTIONS = tuple(SafetyAction)
+HAZARD_KINDS = tuple(HazardKind)
 SIGNAL_STATES: tuple[LaneChangeDirection | None, ...] = (
     None,
     LaneChangeDirection.LEFT,
@@ -51,6 +53,7 @@ class RoadObservation:
     required_signal_distance_m: float
     lane_change_phase: LaneChangePhase
     last_safety_action: SafetyAction
+    hazard: HazardSnapshot | None = None
 
 
 def _one_hot(value: object, choices: tuple[object, ...]) -> list[float]:
@@ -71,6 +74,45 @@ def _risk_features(risk: AdjacentLaneRisk | None) -> list[float]:
         _normalized_clearance(risk.behind_gap_m, 100.0),
         _normalized_clearance(risk.ahead_ttc_s, 10.0),
         _normalized_clearance(risk.behind_ttc_s, 10.0),
+    ]
+
+
+def _hazard_features(snapshot: HazardSnapshot | None) -> list[float]:
+    if snapshot is None:
+        return [
+            0.0,
+            *([0.0] * len(HAZARD_KINDS)),
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ]
+
+    distances = list(snapshot.lane_distances_m[:3])
+    blocked = list(snapshot.lane_blocked[:3])
+    distances.extend([float("inf")] * (3 - len(distances)))
+    blocked.extend([False] * (3 - len(blocked)))
+    return [
+        float(snapshot.detected),
+        *_one_hot(snapshot.kind, HAZARD_KINDS),
+        _normalized_clearance(snapshot.current_lane_distance_m, 250.0),
+        _normalized_clearance(snapshot.current_lane_ttc_s, 10.0),
+        *(_normalized_clearance(distance, 250.0) for distance in distances),
+        *(float(value) for value in blocked),
+        float(snapshot.all_lanes_blocked),
+        float(snapshot.dynamic),
+        float(snapshot.confidence),
+        _normalized_clearance(snapshot.required_stopping_distance_m, 150.0),
+        float(snapshot.braking_sufficient),
     ]
 
 
@@ -103,6 +145,21 @@ class RoadObservationEncoder:
         "right_ordinary_crossing_allowed",
         "left_emergency_crossing_allowed",
         "right_emergency_crossing_allowed",
+        "hazard_detected",
+        *(f"hazard_kind_{kind.value}" for kind in HAZARD_KINDS),
+        "hazard_current_lane_distance",
+        "hazard_current_lane_ttc",
+        "hazard_lane_0_distance",
+        "hazard_lane_1_distance",
+        "hazard_lane_2_distance",
+        "hazard_lane_0_blocked",
+        "hazard_lane_1_blocked",
+        "hazard_lane_2_blocked",
+        "hazard_all_lanes_blocked",
+        "hazard_dynamic",
+        "hazard_confidence",
+        "hazard_required_stopping_distance",
+        "hazard_braking_sufficient",
     )
 
     @property
@@ -140,6 +197,7 @@ class RoadObservationEncoder:
             float(can_cross(observation.right_boundary)),
             float(can_cross(observation.left_boundary, emergency=True)),
             float(can_cross(observation.right_boundary, emergency=True)),
+            *_hazard_features(observation.hazard),
         ]
         encoded = np.asarray(values, dtype=np.float32)
         if encoded.shape != (self.size,):

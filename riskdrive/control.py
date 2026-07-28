@@ -220,6 +220,8 @@ class SafetyAssessment:
     closing_speed_mps: float
     left: AdjacentLaneRisk | None = None
     right: AdjacentLaneRisk | None = None
+    hazard_ahead: bool = False
+    all_lanes_blocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,7 @@ class SafetyConfig:
     stopping_buffer_m: float = 2.0
     adjacent_min_gap_m: float = 10.0
     adjacent_min_ttc_s: float = 3.0
+    full_blockage_brake_distance_m: float = 75.0
 
 
 class SafetySupervisor:
@@ -272,6 +275,7 @@ class SafetySupervisor:
     def decide(self, assessment: SafetyAssessment) -> SafetyDecision:
         """Return a deterministic intervention decision."""
 
+        reason_prefix = "hazard_" if assessment.hazard_ahead else ""
         closing_speed = max(assessment.closing_speed_mps, 0.0)
         if closing_speed <= 0.0 or assessment.lead_gap_m == inf:
             return SafetyDecision(SafetyAction.NONE, "no_closing_hazard", True, 0.0)
@@ -282,6 +286,18 @@ class SafetySupervisor:
             + config.stopping_buffer_m
         )
         ttc = assessment.lead_gap_m / closing_speed
+        if (
+            assessment.hazard_ahead
+            and assessment.all_lanes_blocked
+            and assessment.lead_gap_m
+            <= config.full_blockage_brake_distance_m
+        ):
+            return SafetyDecision(
+                SafetyAction.EMERGENCY_BRAKE,
+                "hazard_full_road_blockage_stop",
+                assessment.lead_gap_m >= stopping_distance,
+                stopping_distance,
+            )
         if ttc > config.intervention_ttc_s:
             return SafetyDecision(
                 SafetyAction.NONE,
@@ -294,13 +310,15 @@ class SafetySupervisor:
         if braking_sufficient:
             return SafetyDecision(
                 SafetyAction.EMERGENCY_BRAKE,
-                "braking_can_avoid_collision",
+                f"{reason_prefix}braking_can_avoid_collision",
                 True,
                 stopping_distance,
             )
 
         candidates: list[tuple[float, SafetyAction]] = []
-        if self.adjacent_is_safe(assessment.left):
+        if not assessment.all_lanes_blocked and self.adjacent_is_safe(
+            assessment.left
+        ):
             assert assessment.left is not None
             candidates.append(
                 (
@@ -308,7 +326,9 @@ class SafetySupervisor:
                     SafetyAction.EMERGENCY_STEER_LEFT,
                 )
             )
-        if self.adjacent_is_safe(assessment.right):
+        if not assessment.all_lanes_blocked and self.adjacent_is_safe(
+            assessment.right
+        ):
             assert assessment.right is not None
             candidates.append(
                 (
@@ -320,13 +340,13 @@ class SafetySupervisor:
             _score, action = max(candidates, key=lambda item: item[0])
             return SafetyDecision(
                 action,
-                "braking_insufficient_adjacent_lane_safer",
+                f"{reason_prefix}braking_insufficient_adjacent_lane_safer",
                 False,
                 stopping_distance,
             )
         return SafetyDecision(
             SafetyAction.EMERGENCY_BRAKE,
-            "braking_insufficient_no_verified_escape",
+            f"{reason_prefix}braking_insufficient_no_verified_escape",
             False,
             stopping_distance,
         )

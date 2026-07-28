@@ -18,7 +18,8 @@ This checkpoint is a **legacy kinematics-only baseline**. It receives the
 original `10 x 5` vehicle observation and does not know about road markings,
 signals, tunnels, or the safety supervisor. Evaluation detects this shape and
 automatically supplies the legacy observation while retaining the new action
-rules. Train a new checkpoint to use the road-aware `98`-value observation.
+rules. Train a new checkpoint to use the road-and-hazard-aware `115`-value
+observation.
 
 The merged repository also includes
 [`selfdrivev2_seed45_best.zip`](artifacts/models/selfdrivev2_seed45_best.zip).
@@ -57,13 +58,15 @@ These are experimental simulation results, not real-world driving performance.
   300 ft above 35 mph, with one adjacent lane per completed maneuver.
 - A minimum-risk safety supervisor that brakes first and only considers one
   verified same-direction escape lane when braking is insufficient.
-- A named 98-value observation containing the original 50 kinematics values
-  plus 48 road-rule, adjacent-risk, signal, and safety-state values.
+- Collidable rockfall and landslide hazards with lane occupancy, TTC, stopping
+  feasibility, safe-stop, and emergency-escape telemetry.
+- A named 115-value observation containing the original 50 kinematics values,
+  48 road-rule/controller values, and 17 natural-hazard values.
 - A compatible 19-value lane-centric safety observation for imported v2 models.
 - Aggressive, balanced, cautious, and collision-dominant `safety_v2` rewards.
 - Five same-direction traffic scenarios and an 80%→95% curriculum.
 - Direct dense-traffic DQN training.
-- Five-stage curriculum DQN training with saved checkpoints.
+- Flow, legacy, and natural-hazard curriculum training with saved checkpoints.
 - Live roadside training visualization, loss/history CSV files, and PNG plots.
 - Held-out validation with best-checkpoint selection and Wilson intervals.
 - A transparent gap-based rule driver.
@@ -76,7 +79,8 @@ These are experimental simulation results, not real-world driving performance.
 In HighwayEnv there is no fixed geographic destination. RiskDrive defines
 **success** as completing the configured horizon without a collision. The
 `safety_v2` profile additionally requires average speed to reach 70% of the
-scenario target, preventing a stopped vehicle from being counted as successful.
+scenario target. Hazard episodes may instead finish successfully by clearing
+the debris zone or stopping safely before an impassable full-road blockage.
 
 ## Project structure
 
@@ -84,6 +88,7 @@ scenario target, preventing a stopped vehicle from being counted as successful.
 riskdrive/
   config.py       Traffic scenarios, curriculum, and reward profiles
   environment.py  HighwayEnv factory and RiskDrive reward wrapper
+  hazards.py      Natural-hazard definitions, sensing, and scenario profiles
   road_environment.py  Segmented road construction and marking context
   road_rules.py    Boundary crossing semantics
   control.py       Signaling, one-lane maneuver lock, and safety supervisor
@@ -197,6 +202,31 @@ Use `--observation-mode lane_safety` only for compatibility with the imported
 v2 architecture, or `kinematics` for legacy models. New work intended to learn
 markings, tunnel restrictions, signaling state, and emergency actions should
 use `road_rules`.
+
+### Train natural-hazard avoidance
+
+The hazard curriculum progresses through legal dashed-line avoidance, stopping
+before a solid-line full-road landslide, and a verified one-lane emergency
+escape across a solid line:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind hazard \
+  --profile safety_v2 \
+  --observation-mode road_rules \
+  --steps-per-level 200000 \
+  --promotion-episodes 100 \
+  --max-level-blocks 5 \
+  --seed 46 \
+  --run-name hazard_avoidance_seed46 \
+  --visualize
+```
+
+The promotion gates are 85%, 90%, and 95%. The dashboard exposes all three
+`hazard_*` scenarios for deterministic replay. Promotion also requires zero
+hazard collisions and the stage-specific behavior: disciplined ordinary
+requests, a safe stop, or a verified emergency escape.
 
 ## Evaluate a learned model
 

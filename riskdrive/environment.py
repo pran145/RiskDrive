@@ -31,6 +31,7 @@ from riskdrive.control import (
     SafetyDecision,
     SafetySupervisor,
 )
+from riskdrive.hazards import HazardSnapshot
 from riskdrive.metrics import (
     DrivingState,
     EpisodeMetrics,
@@ -113,6 +114,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.safety = SafetySupervisor(safety_config)
         self._last_control_x = 0.0
         self._last_safety_action = SafetyAction.NONE
+        self._hazard_stop_recorded = False
         self._roadside_origin_x: float | None = None
         self._roadside_center_y: float | None = None
         self._roadside_anchor: _RoadsideCameraAnchor | None = None
@@ -139,9 +141,30 @@ class RiskDriveWrapper(gym.Wrapper):
     def _state(self) -> DrivingState:
         return observe_driving_state(
             self.highway.vehicle,
-            self.highway.road.vehicles,
+            self._road_entities(),
             near_gap_m=self.near_gap_m,
             near_ttc_s=self.near_ttc_s,
+        )
+
+    def _road_entities(self) -> tuple[Any, ...]:
+        return tuple(self.highway.road.vehicles) + tuple(
+            self.highway.road.objects
+        )
+
+    def _hazard_snapshot(
+        self,
+        state: DrivingState | None = None,
+    ) -> HazardSnapshot:
+        state = state or self._state()
+        return self.highway.hazard_field.snapshot(
+            x_m=state.x,
+            speed_mps=state.speed,
+            current_lane=state.lane,
+            lane_count=int(self.highway.config["lanes_count"]),
+            emergency_deceleration_mps2=(
+                self.safety.config.emergency_deceleration_mps2
+            ),
+            stopping_buffer_m=self.safety.config.stopping_buffer_m,
         )
 
     def _initialize_same_direction_traffic(self) -> None:
@@ -150,7 +173,7 @@ class RiskDriveWrapper(gym.Wrapper):
         if self.traffic_speed_range_mps is None:
             return
         minimum_speed, maximum_speed = self.traffic_speed_range_mps
-        for vehicle in self.highway.road.vehicles:
+        for vehicle in self._road_entities():
             if vehicle is self.highway.vehicle:
                 continue
             lane = self.highway.road.network.get_lane(vehicle.lane_index)
@@ -339,7 +362,7 @@ class RiskDriveWrapper(gym.Wrapper):
         ego_x = float(ego.position[0])
         ego_speed = float(ego.speed)
         ahead_gap = behind_gap = ahead_ttc = behind_ttc = inf
-        for other in self.highway.road.vehicles:
+        for other in self._road_entities():
             if other is ego or self._lane_id(other) != target_lane:
                 continue
             relative_x = float(other.position[0]) - ego_x
@@ -364,6 +387,7 @@ class RiskDriveWrapper(gym.Wrapper):
         )
 
     def _safety_assessment(self, state: DrivingState) -> SafetyAssessment:
+        hazard = self._hazard_snapshot(state)
         closing_speed = 0.0
         if isfinite(state.nearest_ahead_gap) and isfinite(state.time_to_collision):
             closing_speed = state.nearest_ahead_gap / max(
@@ -375,6 +399,8 @@ class RiskDriveWrapper(gym.Wrapper):
             closing_speed_mps=closing_speed,
             left=self._adjacent_risk(LaneChangeDirection.LEFT),
             right=self._adjacent_risk(LaneChangeDirection.RIGHT),
+            hazard_ahead=isfinite(hazard.current_lane_distance_m),
+            all_lanes_blocked=hazard.all_lanes_blocked,
         )
 
     def _augment_observation(self, observation: np.ndarray) -> np.ndarray:
@@ -405,6 +431,7 @@ class RiskDriveWrapper(gym.Wrapper):
                 required_signal_distance_m=self.lane_change.required_distance_m,
                 lane_change_phase=self.lane_change.phase,
                 last_safety_action=self._last_safety_action,
+                hazard=self._hazard_snapshot(state),
             )
         )
         return np.concatenate(
@@ -612,6 +639,7 @@ class RiskDriveWrapper(gym.Wrapper):
         self.episode_metrics = EpisodeMetrics()
         self.lane_change = LaneChangeController()
         self._last_safety_action = SafetyAction.NONE
+        self._hazard_stop_recorded = False
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane = None
         self._roadside_origin_x = None
@@ -623,8 +651,13 @@ class RiskDriveWrapper(gym.Wrapper):
         info = dict(info)
         info["riskdrive"] = serializable_state(self._previous_state)
         info["road_context"] = self.highway.road_context(self._previous_state.x)
+        info["hazard_context"] = self._hazard_snapshot(
+            self._previous_state
+        ).to_dict()
         info["observation_version"] = (
-            "road_rules_v1" if self.road_observation else "legacy_kinematics_v1"
+            "road_rules_hazards_v2"
+            if self.road_observation
+            else "legacy_kinematics_v1"
         )
         return self._augment_observation(observation), info
 
@@ -642,6 +675,7 @@ class RiskDriveWrapper(gym.Wrapper):
         if self._lane_change_cooldown_remaining > 0:
             self._lane_change_cooldown_remaining -= 1
         current = self._state()
+        hazard = self._hazard_snapshot(current)
         previous = self._previous_state or current
         dt = 1.0 / self.policy_frequency
 
@@ -678,13 +712,36 @@ class RiskDriveWrapper(gym.Wrapper):
         )
         safety_action = SafetyAction(control_info["safety"]["action"])
         safety_intervention = safety_action is not SafetyAction.NONE
+        hazard_collision = any(
+            bool(getattr(obstacle, "crashed", False))
+            and hasattr(obstacle, "riskdrive_hazard")
+            for obstacle in self.highway.road.objects
+        )
+        safe_hazard_stop = (
+            hazard.detected
+            and hazard.all_lanes_blocked
+            and current.speed <= 1.0
+            and hazard.current_lane_distance_m > 0.0
+            and not hazard_collision
+        )
+        hazard_cleared = (
+            self.highway.hazard_field.cleared(x_m=current.x)
+            and not collision
+            and not hazard_collision
+        )
+        hazard_objective_completed = safe_hazard_stop or hazard_cleared
+        if hazard_objective_completed and not terminated:
+            truncated = True
         average_speed = (
             self.episode_metrics.speed_sum + current.speed
         ) / (self.episode_metrics.steps + 1)
         completion = (
             truncated
             and not collision
-            and average_speed >= self.minimum_success_speed_mps
+            and (
+                average_speed >= self.minimum_success_speed_mps
+                or hazard_objective_completed
+            )
         )
 
         components = {
@@ -757,6 +814,26 @@ class RiskDriveWrapper(gym.Wrapper):
             }
             and control_info["lane_change_event"] == LaneChangeEvent.READY.value
         )
+        metrics.hazard_exposure_steps += int(hazard.detected)
+        metrics.hazard_collision = (
+            metrics.hazard_collision or hazard_collision
+        )
+        metrics.hazard_objective_completed = (
+            metrics.hazard_objective_completed
+            or hazard_objective_completed
+        )
+        if safe_hazard_stop and not self._hazard_stop_recorded:
+            metrics.safe_hazard_stops += 1
+            self._hazard_stop_recorded = True
+        metrics.emergency_hazard_escapes += int(
+            hazard.detected
+            and safety_action
+            in {
+                SafetyAction.EMERGENCY_STEER_LEFT,
+                SafetyAction.EMERGENCY_STEER_RIGHT,
+            }
+            and control_info["lane_change_event"] == LaneChangeEvent.READY.value
+        )
         metrics.near_collisions += int(
             current.near_collision and not self._previous_near_collision
         )
@@ -766,6 +843,7 @@ class RiskDriveWrapper(gym.Wrapper):
         info = dict(info)
         info["riskdrive"] = serializable_state(current)
         info["road_context"] = self.highway.road_context(current.x)
+        info["hazard_context"] = hazard.to_dict()
         info["control"] = control_info
         info["safety_shield"] = {
             "enabled": self.safety_shield or self.necessary_lane_changes_only,
@@ -782,7 +860,9 @@ class RiskDriveWrapper(gym.Wrapper):
             "return_lane": self._lane_change_return_lane,
         }
         info["observation_version"] = (
-            "road_rules_v1" if self.road_observation else "legacy_kinematics_v1"
+            "road_rules_hazards_v2"
+            if self.road_observation
+            else "legacy_kinematics_v1"
         )
         info["reward_components"] = components
         info["riskdrive_reward"] = float(reward)
@@ -838,7 +918,7 @@ class LaneSafetyObservationWrapper(gym.ObservationWrapper):
             ahead_gap = behind_gap = self.max_gap_m
             ahead_closing = behind_closing = 0.0
             if lane_exists:
-                for vehicle in highway.road.vehicles:
+                for vehicle in self.riskdrive._road_entities():
                     if vehicle is ego or int(vehicle.lane_index[2]) != lane:
                         continue
                     gap = float(vehicle.position[0] - ego.position[0])

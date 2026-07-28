@@ -48,6 +48,9 @@ class TrainingVisualizer(BaseCallback):
         "near_collisions",
         "unsafe_lane_changes",
         "hard_brakes",
+        "hazard_collision",
+        "safe_hazard_stops",
+        "emergency_hazard_escapes",
     )
     LOSS_FIELDNAMES = (
         "timesteps",
@@ -122,6 +125,13 @@ class TrainingVisualizer(BaseCallback):
                     "near_collisions": int(metrics["near_collisions"]),
                     "unsafe_lane_changes": int(metrics["unsafe_lane_changes"]),
                     "hard_brakes": int(metrics["hard_brakes"]),
+                    "hazard_collision": int(
+                        bool(metrics["hazard_collision"])
+                    ),
+                    "safe_hazard_stops": int(metrics["safe_hazard_stops"]),
+                    "emergency_hazard_escapes": int(
+                        metrics["emergency_hazard_escapes"]
+                    ),
                 }
             )
 

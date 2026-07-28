@@ -60,7 +60,7 @@ def test_wrapper_appends_named_road_features_to_kinematics() -> None:
         observation, info = env.reset(seed=9)
         assert observation.shape == (50 + RoadObservationEncoder().size,)
         assert observation.shape == env.observation_space.shape
-        assert info["observation_version"] == "road_rules_v1"
+        assert info["observation_version"] == "road_rules_hazards_v2"
     finally:
         env.close()
 
