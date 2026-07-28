@@ -308,19 +308,23 @@ def train_curriculum(
                     float(attempt["evaluation"]["average_return"]),
                 ),
             )
-            history.append(
-                {
-                    "level": level_index,
-                    "scenario": scenario,
-                    "checkpoint": f"{checkpoint}.zip",
-                    "promoted": promoted,
-                    "target_success_rate": promotion_success_rate,
-                    "training_steps": steps_per_level * len(attempts),
-                    "best_checkpoint": best_attempt["checkpoint"],
-                    "best_evaluation": best_attempt["evaluation"],
-                    "attempts": attempts,
-                }
-            )
+            level_record = {
+                "level": level_index,
+                "scenario": scenario,
+                "checkpoint": f"{checkpoint}.zip",
+                "promoted": promoted,
+                "target_success_rate": promotion_success_rate,
+                "training_steps": steps_per_level * len(attempts),
+                "best_checkpoint": best_attempt["checkpoint"],
+                "best_evaluation": best_attempt["evaluation"],
+                "attempts": attempts,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            history.append(level_record)
+
+            progress_path = output_dir / f"progress_level{level_index}_{scenario}.json"
+            progress_path.write_text(json.dumps(level_record, indent=2), encoding="utf-8")
+
             if not promoted:
                 break
 
