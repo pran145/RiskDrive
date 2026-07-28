@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from math import inf, isfinite
-from typing import Any, Iterable
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class EpisodeMetrics:
     unsafe_lane_changes: int = 0
     near_collisions: int = 0
     hard_brakes: int = 0
+    shield_interventions: int = 0
     collision: bool = False
 
     def to_dict(
@@ -34,20 +36,27 @@ class EpisodeMetrics:
         policy_frequency: float,
         *,
         horizon_completed: bool,
+        minimum_success_speed_mps: float = 0.0,
     ) -> dict[str, Any]:
         duration = self.steps / policy_frequency if policy_frequency else 0.0
+        average_speed = self.speed_sum / max(self.steps, 1)
+        speed_requirement_met = average_speed >= minimum_success_speed_mps
         return {
             "return": self.return_value,
             "steps": self.steps,
             "duration_seconds": duration,
-            "average_speed_mps": self.speed_sum / max(self.steps, 1),
+            "average_speed_mps": average_speed,
             "lane_changes": self.lane_changes,
             "unsafe_lane_changes": self.unsafe_lane_changes,
             "near_collisions": self.near_collisions,
             "hard_brakes": self.hard_brakes,
+            "shield_interventions": self.shield_interventions,
             "collision": self.collision,
             "horizon_completed": horizon_completed,
-            "success": horizon_completed and not self.collision,
+            "speed_requirement_met": speed_requirement_met,
+            "success": horizon_completed
+            and not self.collision
+            and speed_requirement_met,
         }
 
 

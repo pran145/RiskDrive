@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from math import sqrt
 from pathlib import Path
 from statistics import fmean, stdev
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 
-from riskdrive.agents import DrivingPolicy
+from riskdrive.agents import DrivingPolicy, SB3Policy
 from riskdrive.config import RewardWeights, TrafficScenario
 from riskdrive.environment import make_env
 
@@ -34,13 +36,28 @@ def run_episode(
     reward_profile: str | RewardWeights = "balanced",
     seed: int,
     capture_frames: bool = False,
+    render_camera: str = "ego",
+    observation_mode: str = "auto",
+    safety_shield: bool = False,
+    necessary_lane_changes_only: bool = False,
 ) -> tuple[EpisodeResult, list[np.ndarray]]:
     """Run exactly one episode and return metrics plus optional RGB frames."""
 
+    resolved_observation_mode = (
+        policy.observation_mode
+        if observation_mode == "auto" and isinstance(policy, SB3Policy)
+        else "kinematics"
+        if observation_mode == "auto"
+        else observation_mode
+    )
     env = make_env(
         scenario,
         reward_profile,
         render_mode="rgb_array" if capture_frames else None,
+        render_camera=render_camera,
+        observation_mode=resolved_observation_mode,
+        safety_shield=safety_shield,
+        necessary_lane_changes_only=necessary_lane_changes_only,
     )
     scenario_name = scenario if isinstance(scenario, str) else scenario.name
     frames: list[np.ndarray] = []
@@ -75,6 +92,9 @@ def evaluate_policy(
     scenario: str | TrafficScenario,
     reward_profile: str | RewardWeights = "balanced",
     seeds: Iterable[int],
+    observation_mode: str = "auto",
+    safety_shield: bool = False,
+    necessary_lane_changes_only: bool = False,
 ) -> list[EpisodeResult]:
     return [
         run_episode(
@@ -82,6 +102,9 @@ def evaluate_policy(
             scenario=scenario,
             reward_profile=reward_profile,
             seed=seed,
+            observation_mode=observation_mode,
+            safety_shield=safety_shield,
+            necessary_lane_changes_only=necessary_lane_changes_only,
         )[0]
         for seed in seeds
     ]
@@ -102,11 +125,16 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
             return 0.0
         return float(stdev(values) / len(values) ** 0.5)
 
+    successes = sum(bool(row["success"]) for row in rows)
+    success_lower, success_upper = wilson_interval(successes, len(rows))
+
     return {
         "episodes": len(rows),
         "scenario": results[0].scenario,
         "collision_rate": mean("collision"),
         "success_rate": mean("success"),
+        "success_rate_wilson_95_lower": success_lower,
+        "success_rate_wilson_95_upper": success_upper,
         "average_speed_mps": mean("average_speed_mps"),
         "average_speed_standard_error": standard_error("average_speed_mps"),
         "average_completion_time_seconds": mean("duration_seconds"),
@@ -114,8 +142,32 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "lane_changes_per_episode": mean("lane_changes"),
         "unsafe_lane_changes_per_episode": mean("unsafe_lane_changes"),
         "hard_brakes_per_episode": mean("hard_brakes"),
+        "shield_interventions_per_episode": mean("shield_interventions"),
         "average_return": mean("return"),
     }
+
+
+def wilson_interval(
+    successes: int,
+    total: int,
+    z: float = 1.959963984540054,
+) -> tuple[float, float]:
+    """Return a Wilson score confidence interval for a binomial success rate."""
+
+    if total < 1:
+        raise ValueError("total must be positive")
+    proportion = successes / total
+    denominator = 1 + z**2 / total
+    center = (proportion + z**2 / (2 * total)) / denominator
+    margin = (
+        z
+        * sqrt(
+            proportion * (1 - proportion) / total
+            + z**2 / (4 * total**2)
+        )
+        / denominator
+    )
+    return max(0.0, center - margin), min(1.0, center + margin)
 
 
 def save_results(
@@ -145,4 +197,3 @@ def save_results(
         json.dump(report, handle, indent=2, sort_keys=True)
 
     return csv_path, json_path
-

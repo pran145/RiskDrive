@@ -7,6 +7,8 @@ from typing import Any, Protocol
 
 from stable_baselines3 import DQN
 
+from riskdrive.config import LANE_SAFETY_OBSERVATION_SIZE
+
 
 class DrivingPolicy(Protocol):
     def action(self, observation: Any, env: Any) -> int:
@@ -19,7 +21,7 @@ class SB3Policy:
         self.deterministic = deterministic
 
     @classmethod
-    def load(cls, path: str | Path, deterministic: bool = True) -> "SB3Policy":
+    def load(cls, path: str | Path, deterministic: bool = True) -> SB3Policy:
         return cls(DQN.load(str(path)), deterministic=deterministic)
 
     def action(self, observation: Any, env: Any) -> int:
@@ -30,6 +32,15 @@ class SB3Policy:
         )
         return int(action)
 
+    @property
+    def observation_mode(self) -> str:
+        """Infer the environment observation mode expected by the saved model."""
+
+        shape = tuple(self.model.observation_space.shape)
+        if shape == (LANE_SAFETY_OBSERVATION_SIZE,):
+            return "lane_safety"
+        return "kinematics"
+
 
 class RuleBasedPolicy:
     """Simple gap-acceptance controller used as a non-learning baseline."""
@@ -39,10 +50,18 @@ class RuleBasedPolicy:
         target_speed_mps: float = 25.0,
         braking_gap_m: float = 18.0,
         lane_change_gap_m: float = 12.0,
+        overtaking_gap_m: float = 55.0,
+        lane_advantage_m: float = 8.0,
+        lane_change_cooldown_steps: int = 15,
     ) -> None:
         self.target_speed_mps = target_speed_mps
         self.braking_gap_m = braking_gap_m
         self.lane_change_gap_m = lane_change_gap_m
+        self.overtaking_gap_m = overtaking_gap_m
+        self.lane_advantage_m = lane_advantage_m
+        self.lane_change_cooldown_steps = lane_change_cooldown_steps
+        self._observed_lane: int | None = None
+        self._steps_since_lane_change = lane_change_cooldown_steps
 
     @staticmethod
     def _lane(vehicle: Any) -> int:
@@ -85,19 +104,39 @@ class RuleBasedPolicy:
         actions = self._action_map(highway)
         front_gap, _ = self._lane_gaps(highway, lane)
 
-        if front_gap < self.braking_gap_m * 1.8:
+        if self._observed_lane is None:
+            self._observed_lane = lane
+        elif lane != self._observed_lane:
+            self._observed_lane = lane
+            self._steps_since_lane_change = 0
+        else:
+            self._steps_since_lane_change += 1
+
+        can_change_lane = (
+            self._steps_since_lane_change >= self.lane_change_cooldown_steps
+        )
+        if front_gap < self.overtaking_gap_m and can_change_lane:
             candidates: list[tuple[float, str]] = []
             if lane > 0:
                 ahead, behind = self._lane_gaps(highway, lane - 1)
-                if min(ahead, behind) > self.lane_change_gap_m:
+                if (
+                    min(ahead, behind) > self.lane_change_gap_m
+                    and ahead > front_gap + self.lane_advantage_m
+                ):
                     candidates.append((ahead, "LANE_LEFT"))
             if lane < lane_count - 1:
                 ahead, behind = self._lane_gaps(highway, lane + 1)
-                if min(ahead, behind) > self.lane_change_gap_m:
+                if (
+                    min(ahead, behind) > self.lane_change_gap_m
+                    and ahead > front_gap + self.lane_advantage_m
+                ):
                     candidates.append((ahead, "LANE_RIGHT"))
             if candidates:
                 _gap, action_name = max(candidates)
+                self._steps_since_lane_change = 0
                 return actions[action_name]
+
+        if front_gap < self.braking_gap_m:
             return actions["SLOWER"]
 
         if float(ego.speed) < self.target_speed_mps - 1.0:
@@ -105,4 +144,3 @@ class RuleBasedPolicy:
         if float(ego.speed) > self.target_speed_mps + 1.0:
             return actions["SLOWER"]
         return actions["IDLE"]
-

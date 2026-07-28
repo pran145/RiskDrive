@@ -16,3 +16,5 @@ artifacts/evaluations/*.csv
 artifacts/evaluations/*.json
 !artifacts/evaluations/direct_balanced_dense.json
 artifacts/replays/
+artifacts/training/*.csv
+artifacts/training/*.png
