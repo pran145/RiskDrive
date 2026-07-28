@@ -351,7 +351,7 @@ if run:
     if agent_name == "Rule-based baseline":
         policy_type = (
             HazardAwareRuleBasedPolicy
-            if scenario.dynamic_hazard
+            if scenario.dynamic_hazard or scenario.rear_end_risk
             else RuleBasedPolicy
         )
         policy = policy_type(target_speed_mps=scenario.target_speed_mps)

@@ -191,13 +191,17 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         initial_lane_id=1,
         traffic_speed_range_mps=(22.0, 27.0),
         road_profile="all_broken",
+        hazard_sensor_range_m=320.0,
         rear_end_risk=True,
-        rear_end_trigger_seconds=(5.0, 12.0),
-        rear_end_collision_probability=0.55,
-        rear_end_near_miss_probability=0.30,
+        rear_end_trigger_seconds=(5.0, 10.0),
+        rear_end_collision_probability=1.0,
+        rear_end_near_miss_probability=0.0,
+        other_vehicles_type=(
+            "riskdrive.road_environment.HazardAwareIDMVehicle"
+        ),
         description=(
-            "A seeded lead-vehicle hard-braking event in which a delayed "
-            "follower may rear-end, narrowly avoid, or never enter the event."
+            "Two forward-moving NPCs collide ahead and remain as a stationary "
+            "wreck that surrounding traffic must avoid."
         ),
     ),
     "dense": TrafficScenario(

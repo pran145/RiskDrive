@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from riskdrive.agents import RuleBasedPolicy
+from riskdrive.agents import HazardAwareRuleBasedPolicy
 from riskdrive.config import DASHBOARD_SCENARIOS, TRAFFIC_SCENARIOS
 from riskdrive.environment import make_env
 from riskdrive.evaluation import run_episode
@@ -12,16 +12,16 @@ def test_rear_end_risk_is_one_additive_dashboard_scenario() -> None:
     scenario = TRAFFIC_SCENARIOS["rear_end_risk"]
 
     assert scenario.rear_end_risk is True
-    assert scenario.rear_end_trigger_seconds == (5.0, 12.0)
-    assert scenario.rear_end_collision_probability == pytest.approx(0.55)
-    assert scenario.rear_end_near_miss_probability == pytest.approx(0.30)
+    assert scenario.rear_end_trigger_seconds == (5.0, 10.0)
+    assert scenario.rear_end_collision_probability == pytest.approx(1.0)
+    assert scenario.rear_end_near_miss_probability == pytest.approx(0.0)
+    assert scenario.hazard_sensor_range_m == pytest.approx(320.0)
     assert DASHBOARD_SCENARIOS.count("rear_end_risk") == 1
     assert TRAFFIC_SCENARIOS["flow_light"].rear_end_risk is False
 
 
-def test_rear_end_layout_and_outcome_are_seeded_and_variable() -> None:
+def test_rear_end_layout_is_seeded_and_variable() -> None:
     env = make_env("rear_end_risk")
-    outcomes: set[str] = set()
     lanes: set[int] = set()
     first_pass: dict[int, tuple[object, ...]] = {}
     try:
@@ -37,13 +37,14 @@ def test_rear_end_layout_and_outcome_are_seeded_and_variable() -> None:
                 event["initial_pair_gap_m"],
             )
             first_pass[seed] = signature
-            outcomes.add(str(event["mode"]))
             lanes.add(int(event["lane"]))
 
             assert event["phase"] == "monitoring"
-            assert 5.0 <= float(event["trigger_time_s"]) <= 12.0
-            assert 120.0 <= float(event["initial_leader_distance_m"]) <= 180.0
-            assert float(event["ego_distance_m"]) > 80.0
+            assert event["mode"] == "collision"
+            assert 5.0 <= float(event["trigger_time_s"]) <= 10.0
+            assert 180.0 <= float(event["initial_leader_distance_m"]) <= 260.0
+            assert 10.0 <= float(event["initial_pair_gap_m"]) <= 14.0
+            assert float(event["ego_distance_m"]) > 160.0
             actors = [
                 vehicle
                 for vehicle in env.highway.road.vehicles
@@ -57,7 +58,6 @@ def test_rear_end_layout_and_outcome_are_seeded_and_variable() -> None:
                 int(event["lane"])
             }
 
-        assert outcomes == {"collision", "near_miss", "no_event"}
         assert lanes == {0, 1, 2}
 
         for seed, expected in first_pass.items():
@@ -75,21 +75,53 @@ def test_rear_end_layout_and_outcome_are_seeded_and_variable() -> None:
         env.close()
 
 
-@pytest.mark.parametrize(
-    ("seed", "mode", "npc_collision"),
-    (
-        (0, "near_miss", False),
-        (1, "collision", True),
-        (4, "no_event", False),
-    ),
-)
-def test_rear_end_outcome_modes_execute(
-    seed: int,
-    mode: str,
-    npc_collision: bool,
-) -> None:
+@pytest.mark.parametrize("seed", (0, 1, 2, 4, 6))
+def test_rear_end_collision_becomes_stationary_wreck(seed: int) -> None:
+    env = make_env("rear_end_risk")
+    try:
+        _observation, _info = env.reset(seed=seed)
+        initial_vehicle_count = len(env.highway.road.vehicles)
+        idle = env.highway.action_type.actions_indexes["IDLE"]
+        wreck_positions: tuple[float, float] | None = None
+        actors = []
+        for _step in range(225):
+            _observation, _reward, terminated, truncated, info = env.step(idle)
+            actors = [
+                vehicle
+                for vehicle in env.highway.road.vehicles
+                if hasattr(vehicle, "riskdrive_rear_end_actor")
+            ]
+            assert all(float(actor.speed) >= 0.0 for actor in actors)
+            if info["rear_end_event"]["wreck_active"]:
+                wreck_positions = tuple(
+                    float(actor.position[0]) for actor in actors
+                )
+                break
+            assert not (terminated or truncated)
+
+        assert wreck_positions is not None
+        assert info["rear_end_event"]["npc_collision"] is True
+        assert info["rear_end_event"]["wreck_blocked_lanes"] == [
+            info["rear_end_event"]["lane"]
+        ]
+        assert info["hazard_context"]["detected"] is True
+        assert info["hazard_context"]["kind"] == "debris"
+        assert len(env.highway.road.vehicles) == initial_vehicle_count
+
+        for _step in range(30):
+            _observation, _reward, _terminated, _truncated, _info = env.step(idle)
+        assert tuple(float(actor.position[0]) for actor in actors) == pytest.approx(
+            wreck_positions
+        )
+        assert [float(actor.speed) for actor in actors] == [0.0, 0.0]
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("seed", (0, 2, 4, 6))
+def test_hazard_aware_policy_avoids_rear_end_wreck(seed: int) -> None:
     result, _frames = run_episode(
-        RuleBasedPolicy(),
+        HazardAwareRuleBasedPolicy(),
         scenario="rear_end_risk",
         reward_profile="safety_v2",
         seed=seed,
@@ -97,9 +129,10 @@ def test_rear_end_outcome_modes_execute(
         necessary_lane_changes_only=True,
     )
 
-    assert result.metrics["rear_end_event_mode"] == mode
-    assert result.metrics["rear_end_npc_collision"] is npc_collision
+    assert result.metrics["rear_end_event_mode"] == "collision"
+    assert result.metrics["rear_end_npc_collision"] is True
     assert result.metrics["rear_end_ego_involved"] is False
+    assert result.metrics["collision"] is False
 
 
 def test_existing_flow_does_not_create_rear_end_actors() -> None:

@@ -775,9 +775,10 @@ class RiskDriveWrapper(gym.Wrapper):
         safety_action = SafetyAction(control_info["safety"]["action"])
         safety_intervention = safety_action is not SafetyAction.NONE
         hazard_collision = collision and any(
-            hasattr(obstacle, "riskdrive_hazard")
-            and bool(self.highway.vehicle._is_colliding(obstacle, 0.0)[0])
-            for obstacle in self.highway.road.objects
+            hasattr(road_entity, "riskdrive_hazard")
+            and bool(self.highway.vehicle._is_colliding(road_entity, 0.0)[0])
+            for road_entity in self._road_entities()
+            if road_entity is not self.highway.vehicle
         )
         safe_hazard_stop = (
             hazard.detected
@@ -803,7 +804,10 @@ class RiskDriveWrapper(gym.Wrapper):
                     and not terminated
                 ):
                     truncated = True
-            elif not terminated:
+            elif (
+                not bool(getattr(self.highway, "rear_end_event_enabled", False))
+                and not terminated
+            ):
                 truncated = True
         average_speed = (
             self.episode_metrics.speed_sum + current.speed
