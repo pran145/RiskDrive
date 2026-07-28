@@ -237,11 +237,10 @@ signaled early merge or comfortable stop. Hazard-aware surrounding IDM traffic
 can perceive a partial blockage from farther away and merge into an available
 lane rather than disappearing. Its lateral `y`/`vy` trajectory remains in the
 standard kinematics observation, allowing the learned ego policy to treat
-upstream diversions as an indirect hazard cue before direct detection.
-The dashboard's `hazard_mixed` samples flow difficulty plus only rockfall or
-landslide hazards that are physically present from reset; it never materializes
-an obstacle mid-episode. The previous mixed configuration remains runnable as
-the dashboard-hidden `hazard_mixed_sudden_backup` scenario. A five-second
+upstream diversions as an indirect hazard cue before direct detection. A smaller
+share of episodes retain a genuinely sudden rockfall for emergency-response
+testing; spawning waits for a clear footprint instead of removing traffic.
+`hazard_mixed` samples both the flow difficulty and hazard type. A five-second
 recovery phase follows successful avoidance, so the replay does not end
 immediately. Telemetry reports the selected `flow_variant`, `scenario_variant`,
 event phase, first detection distance, and first planned-response distance.
