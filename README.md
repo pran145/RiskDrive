@@ -225,9 +225,10 @@ python -m riskdrive.merge.training \
 Training saves both the behavior-cloned checkpoint and the subsequent DQN
 checkpoint so they can be evaluated separately. The dashboard intentionally
 loads only `artifacts/merge/merge_dqn_best.zip`; copy the selected checkpoint
-to that path after held-out evaluation. The current selected checkpoint
-completed 153 of 180 fixed-seed replays across all five traffic levels with
-zero ego collisions, including 85 of 100 `merge_extreme` replays.
+to that path after held-out evaluation. The selected model remains unchanged
+while `merge_extreme` now creates 51 NPCs with independent seeded headways and
+lane start offsets. In a preliminary 20-seed check on this harder layout, the
+existing model completed 16 merges with zero ego collisions.
 
 ### Train natural-hazard avoidance
 

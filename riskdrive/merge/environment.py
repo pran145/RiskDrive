@@ -132,7 +132,13 @@ class MergeTrafficEnv(AbstractEnv):
         self.controlled_vehicles = [ego]
         self.road.vehicles.append(ego)
 
-        lane_rotation = int(self.np_random.integers(self.road_spec.highway_lanes))
+        if level.random_headway_range_m is not None:
+            self._create_randomized_flow(level)
+            return
+
+        lane_rotation = int(
+            self.np_random.integers(self.road_spec.highway_lanes)
+        )
         for index in range(level.npc_count):
             group = index // self.road_spec.highway_lanes
             lane_id = (
@@ -155,34 +161,93 @@ class MergeTrafficEnv(AbstractEnv):
                 + lane_id * 9.0
                 + longitudinal_jitter_m
             )
-            lane_index, longitudinal = self._mainline_lane_at(
-                global_x,
-                lane_id,
+            self._create_flow_vehicle(
+                level=level,
+                slot=index,
+                lane_id=lane_id,
+                global_x_m=global_x,
+                spawn_jitter_m=longitudinal_jitter_m,
+                spawn_headway_m=None,
             )
-            speed = float(
-                self.np_random.uniform(
-                    level.speed_range_mps[0],
-                    level.speed_range_mps[1],
+
+    def _create_randomized_flow(self, level: MergeTrafficLevel) -> None:
+        """Build independent seeded headway sequences for each highway lane."""
+
+        headway_range = level.random_headway_range_m
+        offset_range = level.random_start_offset_range_m
+        if headway_range is None or offset_range is None:
+            raise RuntimeError("Random flow requires both configured ranges.")
+
+        lane_order = self.np_random.permutation(
+            self.road_spec.highway_lanes
+        ).tolist()
+        per_lane = level.npc_count // self.road_spec.highway_lanes
+        remainder = level.npc_count % self.road_spec.highway_lanes
+        slot = 0
+        for order_index, lane_id in enumerate(lane_order):
+            lane_vehicle_count = per_lane + int(order_index < remainder)
+            global_x = (
+                self.road_spec.highway_start_x_m
+                + float(self.np_random.uniform(*offset_range))
+            )
+            for lane_position in range(lane_vehicle_count):
+                headway_m: float | None = None
+                if lane_position:
+                    headway_m = float(
+                        self.np_random.uniform(*headway_range)
+                    )
+                    global_x += headway_m
+                self._create_flow_vehicle(
+                    level=level,
+                    slot=slot,
+                    lane_id=int(lane_id),
+                    global_x_m=global_x,
+                    spawn_jitter_m=0.0,
+                    spawn_headway_m=headway_m,
                 )
+                slot += 1
+        if slot != level.npc_count:
+            raise RuntimeError(
+                f"Created {slot} flow vehicles; expected {level.npc_count}."
             )
-            vehicle = MergeFlowVehicle.make_on_lane(
-                self.road,
-                lane_index,
-                longitudinal=longitudinal,
-                speed=speed,
+
+    def _create_flow_vehicle(
+        self,
+        *,
+        level: MergeTrafficLevel,
+        slot: int,
+        lane_id: int,
+        global_x_m: float,
+        spawn_jitter_m: float,
+        spawn_headway_m: float | None,
+    ) -> None:
+        lane_index, longitudinal = self._mainline_lane_at(
+            global_x_m,
+            lane_id,
+        )
+        speed = float(
+            self.np_random.uniform(
+                level.speed_range_mps[0],
+                level.speed_range_mps[1],
             )
-            vehicle.target_speed = speed
-            vehicle.plan_route_to("road_end")
-            vehicle.randomize_behavior()
-            vehicle.riskdrive_merge_flow = True
-            vehicle.riskdrive_merge_slot = index
-            vehicle.maximum_highway_lane_id = (
-                self.road_spec.rightmost_highway_lane_id
-            )
-            vehicle.riskdrive_merge_spawn_jitter_m = (
-                longitudinal_jitter_m
-            )
-            self.road.vehicles.append(vehicle)
+        )
+        vehicle = MergeFlowVehicle.make_on_lane(
+            self.road,
+            lane_index,
+            longitudinal=longitudinal,
+            speed=speed,
+        )
+        vehicle.target_speed = speed
+        vehicle.plan_route_to("road_end")
+        vehicle.randomize_behavior()
+        vehicle.riskdrive_merge_flow = True
+        vehicle.riskdrive_merge_slot = slot
+        vehicle.maximum_highway_lane_id = (
+            self.road_spec.rightmost_highway_lane_id
+        )
+        vehicle.riskdrive_merge_spawn_jitter_m = spawn_jitter_m
+        vehicle.riskdrive_merge_spawn_headway_m = spawn_headway_m
+        self.road.vehicles.append(vehicle)
 
     def _mainline_lane_at(
         self,

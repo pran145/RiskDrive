@@ -29,6 +29,8 @@ class MergeTrafficLevel:
     longitudinal_spacing_m: float
     speed_range_mps: tuple[float, float]
     longitudinal_jitter_m: float = 0.0
+    random_headway_range_m: tuple[float, float] | None = None
+    random_start_offset_range_m: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         if self.npc_count <= 0:
@@ -41,6 +43,23 @@ class MergeTrafficLevel:
             raise ValueError(
                 "Traffic spacing jitter must preserve ordered flow."
             )
+        random_ranges = (
+            self.random_headway_range_m,
+            self.random_start_offset_range_m,
+        )
+        if sum(value is not None for value in random_ranges) == 1:
+            raise ValueError(
+                "Random headway and start-offset ranges must be configured "
+                "together."
+            )
+        for value in random_ranges:
+            if value is None:
+                continue
+            low_value, high_value = value
+            if low_value <= 0 or high_value < low_value:
+                raise ValueError(
+                    "Random traffic ranges must be positive and ordered."
+                )
         low, high = self.speed_range_mps
         if low <= 0 or high < low:
             raise ValueError("Traffic speed range must be positive and ordered.")
@@ -73,10 +92,11 @@ MERGE_TRAFFIC_LEVELS: dict[str, MergeTrafficLevel] = {
     ),
     "merge_extreme": MergeTrafficLevel(
         name="merge_extreme",
-        npc_count=42,
-        longitudinal_spacing_m=72.0,
+        npc_count=51,
+        longitudinal_spacing_m=65.0,
         speed_range_mps=(20.0, 29.5),
-        longitudinal_jitter_m=8.0,
+        random_headway_range_m=(52.0, 78.0),
+        random_start_offset_range_m=(30.0, 115.0),
     ),
 }
 

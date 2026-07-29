@@ -170,25 +170,55 @@ def test_denser_levels_create_smaller_same_lane_starting_gaps() -> None:
     assert median_gap("merge_extreme") < median_gap("merge_dense")
 
 
-def test_extreme_flow_has_seeded_nonuniform_spacing_and_wider_speeds() -> None:
+def test_extreme_flow_has_seeded_independent_headways_and_wider_speeds() -> None:
     env = MergeTrafficEnv({"traffic_level": "merge_extreme"})
     try:
         env.reset(seed=404)
         flow = _flow_vehicles(env)
         level = MERGE_TRAFFIC_LEVELS["merge_extreme"]
-        jitters = [
-            float(vehicle.riskdrive_merge_spawn_jitter_m)
+        headways = [
+            float(vehicle.riskdrive_merge_spawn_headway_m)
             for vehicle in flow
+            if vehicle.riskdrive_merge_spawn_headway_m is not None
         ]
         speeds = [float(vehicle.speed) for vehicle in flow]
 
-        assert len(flow) == 42
-        assert np.std(jitters) > 4.0
-        assert min(jitters) >= -level.longitudinal_jitter_m
-        assert max(jitters) <= level.longitudinal_jitter_m
+        assert len(flow) == 51
+        assert len(headways) == 48
+        assert np.std(headways) > 5.0
+        assert min(headways) >= level.random_headway_range_m[0]
+        assert max(headways) <= level.random_headway_range_m[1]
+        assert {
+            lane_id: sum(
+                int(vehicle.lane_index[2]) == lane_id for vehicle in flow
+            )
+            for lane_id in range(3)
+        } == {0: 17, 1: 17, 2: 17}
         assert min(speeds) >= level.speed_range_mps[0]
         assert max(speeds) <= level.speed_range_mps[1]
-        assert max(speeds) - min(speeds) > 7.0
+        assert max(speeds) - min(speeds) > 8.0
+    finally:
+        env.close()
+
+
+def test_extreme_flow_changes_layout_across_seeds() -> None:
+    env = MergeTrafficEnv({"traffic_level": "merge_extreme"})
+    try:
+        layouts = []
+        for seed in (1, 2, 3):
+            env.reset(seed=seed)
+            layouts.append(
+                tuple(
+                    (
+                        int(vehicle.lane_index[2]),
+                        round(float(vehicle.position[0]), 3),
+                        round(float(vehicle.speed), 3),
+                    )
+                    for vehicle in _flow_vehicles(env)
+                )
+            )
+
+        assert len(set(layouts)) == len(layouts)
     finally:
         env.close()
 
@@ -210,6 +240,9 @@ def test_extreme_npcs_never_enter_the_on_ramp_lane() -> None:
                 <= env.road_spec.rightmost_highway_lane_id
                 for vehicle in _flow_vehicles(env)
             )
+        assert not any(
+            vehicle.crashed for vehicle in _flow_vehicles(env)
+        )
     finally:
         env.close()
 

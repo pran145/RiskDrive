@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -276,6 +277,16 @@ if dashboard_mode == "Highway Merge AI":
             value=1,
             step=1,
             key="merge_seed",
+            disabled=st.session_state.get("merge_randomize", True),
+        )
+        merge_randomize = st.checkbox(
+            "Randomize traffic each run",
+            value=True,
+            help=(
+                "Creates a new seeded layout on every run. The actual seed "
+                "is shown in the replay metrics so the layout can be repeated."
+            ),
+            key="merge_randomize",
         )
         merge_frame_delay = st.slider(
             "Replay delay",
@@ -322,12 +333,17 @@ if dashboard_mode == "Highway Merge AI":
     merge_progress_slot = merge_simulation_column.empty()
 
     if merge_run:
+        effective_merge_seed = (
+            secrets.randbelow(1_000_000_000)
+            if merge_randomize
+            else int(merge_seed)
+        )
         with st.spinner("Running the trained merge policy…"):
             merge_model = DQN.load(str(merge_model_path), device="cpu")
             merge_result, merge_frames = run_merge_model_replay(
                 merge_model,
                 traffic_level=merge_level,
-                seed=int(merge_seed),
+                seed=effective_merge_seed,
                 capture_frames=True,
             )
 
@@ -375,6 +391,7 @@ if dashboard_mode == "Highway Merge AI":
                 "Final phase",
                 merge_result.final_phase.replace("_", " ").title(),
             )
+            st.metric("Traffic seed", merge_result.seed)
             st.metric("Episode return", f"{merge_result.episode_return:.1f}")
             st.metric("Duration", f"{merge_result.duration_s:.1f} s")
             st.metric("Policy steps", merge_result.steps)
@@ -442,11 +459,11 @@ if dashboard_mode == "Highway Merge AI":
             st.metric("Light evaluation", "20 / 20")
             st.metric("Moderate evaluation", "20 / 20")
             st.metric("Dense evaluation", "18 / 20")
-            st.metric("Extreme evaluation", "85 / 100")
+            st.metric("Extreme evaluation", "16 / 20")
             st.caption(
-                "One deterministic model across every level: "
-                "153 successful merges and zero collisions in "
-                "180 fixed-seed evaluation replays."
+                "The new Extreme layout uses 51 independently spaced NPCs. "
+                "The unchanged model completed 16 of 20 preliminary "
+                "fixed-seed checks with zero collisions."
             )
     st.stop()
 
