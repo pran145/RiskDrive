@@ -19,5 +19,6 @@ artifacts/replays/
 artifacts/training/*.csv
 artifacts/training/*.png
 artifacts/merge/*.zip
+!artifacts/merge/merge_dqn_best.zip
 artifacts/merge/*.json
 artifacts/merge/backups/
