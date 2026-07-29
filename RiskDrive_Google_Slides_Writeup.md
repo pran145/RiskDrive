@@ -296,7 +296,7 @@ training steps.
 ### Evidence
 
 - `riskdrive/train.py`, `DQNSettings` and `build_model`
-- Saved `selfdrivev2_seed45_best.zip` architecture inspection
+- Saved `selfdrivev2.zip` architecture inspection
 
 ---
 
@@ -766,7 +766,7 @@ streamlit run dashboard/app.py
 
 Then:
 
-1. Select `selfdrivev2_seed45_best.zip` to demonstrate the model associated
+1. Select `selfdrivev2.zip` to demonstrate the model associated
    with the verified 92.8% raw-policy test.
 2. Select `flow_challenge`.
 3. Start with **Last resort** to show conservative autonomous behavior.

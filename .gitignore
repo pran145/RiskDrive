@@ -9,6 +9,10 @@ htmlcov/
 *.egg-info/
 artifacts/models/*.zip
 !artifacts/models/selfdrivev1.zip
+!artifacts/models/selfdrivev2.zip
+!artifacts/models/selfdrivev3.zip
+!artifacts/models/selfdrivev4.zip
+!artifacts/models/selfdrivev5.zip
 artifacts/models/*.pkl
 artifacts/evaluations/*.csv
 !artifacts/evaluations/direct_balanced_dense.csv

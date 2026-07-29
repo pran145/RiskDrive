@@ -237,10 +237,10 @@ models_dir = PROJECT_ROOT / "artifacts" / "models"
 model_files = sorted(models_dir.glob("*.zip"))
 agent_options = ["Rule-based baseline", *[path.name for path in model_files]]
 preferred_agents = (
-    "selfdrivev5_final_accel_best.zip",
-    "selfdrivev2_seed45_best.zip",
-    "selfdrivev2_seed45.zip",
-    "direct_same_direction_flow_balanced.zip",
+    "selfdrivev5.zip",
+    "selfdrivev4.zip",
+    "selfdrivev3.zip",
+    "selfdrivev2.zip",
     "selfdrivev1.zip",
 )
 default_agent_index = next(

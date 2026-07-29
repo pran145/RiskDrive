@@ -4,9 +4,14 @@
   "total_steps": 1000000,
   "max_total_steps": 5000000,
   "budget_exhausted": false,
-  "model": "artifacts/models/selfdrivev4_flowaware.zip",
-  "best_model": "artifacts/models/selfdrivev4_flowaware_best.zip",
-  "resumed_from": "artifacts/models/selfdrivev3_maxsafety_best.zip",
+  "model": "artifacts/models/selfdrivev4.zip",
+  "best_model": "artifacts/models/selfdrivev4.zip",
+  "resumed_from": "artifacts/models/selfdrivev3.zip",
+  "archive_cleanup": {
+    "retained_from": "artifacts/models/selfdrivev4_flowaware_best.zip",
+    "inferior_checkpoint_files_removed": true,
+    "historical_level_paths_are_provenance_only": true
+  },
   "completed_all_levels": false,
   "randomized_background_traffic": true,
   "maximum_safety_supervisor": true,

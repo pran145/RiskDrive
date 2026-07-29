@@ -33,6 +33,24 @@ with the aggregate report in
 [`direct_balanced_dense.json`](artifacts/evaluations/direct_balanced_dense.json).
 These are experimental simulation results, not real-world driving performance.
 
+## Retained model archive
+
+The model directory intentionally contains one loadable model for each project
+generation:
+
+| Version | Retained file | Selection |
+|---|---|---|
+| V1 | `artifacts/models/selfdrivev1.zip` | Original 53% direct-training baseline |
+| V2 | `artifacts/models/selfdrivev2.zip` | Best checkpoint declared by the V2 curriculum manifest |
+| V3 | `artifacts/models/selfdrivev3.zip` | Best checkpoint declared by the maximum-safety manifest |
+| V4 | `artifacts/models/selfdrivev4.zip` | Best checkpoint declared by the flow-aware manifest |
+| V5 | `artifacts/models/selfdrivev5.zip` | Best checkpoint declared by the final 5M-step manifest |
+
+Intermediate and inferior model ZIPs were pruned. Their manifest history,
+training CSVs, plots, evaluation reports, and replay buffers remain available
+for audit and continued research. Historical checkpoint paths inside manifest
+level records are provenance only and no longer identify retained files.
+
 ## What is included
 
 - HighwayEnv with five discrete actions: lane left, idle/maintain, lane right,
@@ -319,11 +337,11 @@ python -m riskdrive.train \
   --visualize
 ```
 
-The principal outputs are
-`artifacts/models/selfdrivev3_maxsafety_best.zip`,
-`artifacts/models/selfdrivev3_maxsafety_manifest.json`, and loss/progress plots
-under `artifacts/training/`. Training stops at a stage that cannot pass after
-five blocks instead of presenting an unsafe checkpoint as qualified.
+The retained V3 output is `artifacts/models/selfdrivev3.zip`. Its training
+provenance remains in
+`artifacts/models/selfdrivev3_maxsafety_manifest.json` and the loss/progress
+plots under `artifacts/training/`. Training stops at a stage that cannot pass
+after five blocks instead of presenting an unsafe checkpoint as qualified.
 
 No finite simulator test can guarantee zero crashes in every possible future
 condition. Here, “maximum safety” means strong preventive controls and a zero
@@ -348,7 +366,7 @@ python -m riskdrive.train \
   --start-level 3 \
   --profile flow_safe_max \
   --observation-mode lane_safety \
-  --resume-model artifacts/models/selfdrivev3_maxsafety_best.zip \
+  --resume-model artifacts/models/selfdrivev3.zip \
   --steps-per-level 200000 \
   --promotion-episodes 200 \
   --max-level-blocks 5 \
@@ -378,7 +396,7 @@ python -m riskdrive.train \
   --continue-on-promotion-failure \
   --profile flow_safe_max \
   --observation-mode lane_safety \
-  --resume-model artifacts/models/selfdrivev4_flowaware_best.zip \
+  --resume-model artifacts/models/selfdrivev4.zip \
   --steps-per-level 200000 \
   --promotion-episodes 200 \
   --max-level-blocks 5 \
@@ -401,7 +419,7 @@ python -m riskdrive.train \
   --train-full-level-budget \
   --profile flow_safe_max \
   --observation-mode lane_safety \
-  --resume-model artifacts/models/selfdrivev4_flowaware_best.zip \
+  --resume-model artifacts/models/selfdrivev4.zip \
   --resume-replay-buffer artifacts/models/selfdrivev4_flowaware_replay_buffer.pkl \
   --steps-per-level 200000 \
   --promotion-episodes 200 \
@@ -414,12 +432,11 @@ python -m riskdrive.train \
 ```
 
 This schedules exactly five million new steps if the process is not
-interrupted. The saved final outputs are
-`artifacts/models/selfdrivev5_final_accel_best.zip`,
-`artifacts/models/selfdrivev5_final_accel.zip`, and
+interrupted. The retained model is `artifacts/models/selfdrivev5.zip`, with
+training provenance in
 `artifacts/models/selfdrivev5_final_accel_manifest.json`. Qualification still
 depends on the recorded 95% success and safety gates and the separate final
-1,000-seed evaluation; the name “final” is not itself a safety guarantee.
+1,000-seed evaluation; the V5 name is not itself a safety guarantee.
 
 ### Continue a model
 
@@ -432,7 +449,7 @@ python -m riskdrive.train \
   --scenario same_direction_flow \
   --profile safety_v2 \
   --observation-mode kinematics \
-  --resume-model artifacts/models/direct_same_direction_flow_balanced.zip \
+  --resume-model artifacts/models/selfdrivev1.zip \
   --steps 500000 \
   --run-name selfdrivev2_finetuned_kinematics \
   --visualize
@@ -447,7 +464,7 @@ python -m riskdrive.train \
   --scenario same_direction_flow \
   --profile safety_v2 \
   --observation-mode lane_safety \
-  --resume-model artifacts/models/selfdrivev2_seed45.zip \
+  --resume-model artifacts/models/selfdrivev2.zip \
   --resume-replay-buffer artifacts/models/selfdrivev2_seed45_replay_buffer.pkl \
   --steps 500000 \
   --run-name selfdrivev2_seed45_continued
@@ -461,7 +478,7 @@ prints both the observed rate and a Wilson 95% confidence interval:
 ```bash
 python -m riskdrive.evaluate \
   --agent model \
-  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --model artifacts/models/selfdrivev2.zip \
   --profile safety_v2 \
   --scenario flow_challenge \
   --observation-mode auto \
@@ -476,7 +493,7 @@ The runtime shield must be reported separately from the raw RL policy:
 ```bash
 python -m riskdrive.evaluate \
   --agent model \
-  --model artifacts/models/selfdrivev2_seed45_best.zip \
+  --model artifacts/models/selfdrivev2.zip \
   --profile safety_v2 \
   --scenario flow_challenge \
   --safety-shield \
@@ -490,7 +507,7 @@ After maximum-safety training, test the final 5× stage on 1,000 new seeds:
 ```bash
 python -m riskdrive.evaluate \
   --agent model \
-  --model artifacts/models/selfdrivev3_maxsafety_best.zip \
+  --model artifacts/models/selfdrivev3.zip \
   --profile safety_max \
   --scenario safety_overload_5x \
   --observation-mode auto \
