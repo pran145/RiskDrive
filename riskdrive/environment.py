@@ -24,6 +24,20 @@ from riskdrive.metrics import (
     serializable_state,
 )
 
+OVERLOAD_BACKGROUND_VEHICLES = 50
+OVERLOAD_VEHICLE_DENSITY = 1.75
+DANGEROUS_SUPERVISOR_REASONS = frozenset(
+    {
+        "maximum_emergency_brake",
+        "emergency_brake",
+        "unsafe_lane_change",
+        "lane_change_target_unsafe",
+        "rear_collision_escape",
+        "return_lane_not_clear",
+        "road_edge",
+    }
+)
+
 
 class _RoadsideCameraAnchor:
     """Minimal viewer target used to keep the camera fixed to the road."""
@@ -48,9 +62,14 @@ class RiskDriveWrapper(gym.Wrapper):
         hard_brake_mps2: float = -4.0,
         passing_gap_m: float = 45.0,
         minimum_success_speed_ratio: float = 0.0,
+        minimum_speed_opportunity_compliance: float = 0.90,
         safety_shield: bool = False,
         shield_gap_m: float = 12.0,
         shield_ttc_s: float = 2.5,
+        randomize_background_traffic: bool = False,
+        background_traffic_intensity: float = 1.0,
+        background_vehicle_overload: bool = False,
+        maximum_safety_supervisor: bool = False,
         necessary_lane_changes_only: bool = False,
         smooth_following: bool = False,
         assumed_car_length_m: float = 5.0,
@@ -66,6 +85,13 @@ class RiskDriveWrapper(gym.Wrapper):
         lane_change_target_ttc_s: float = 4.0,
         lane_change_advantage_m: float = 5.0,
         lane_change_cooldown_steps: int = 12,
+        traffic_blocked_gap_m: float = 30.0,
+        gentle_acceleration_gain: float = 1.0,
+        target_speed_step_mps: float = 0.8,
+        rear_escape_acceleration_gain: float = 1.0 / 0.6,
+        surround_ego_with_traffic: bool = False,
+        initial_rear_gap_m: float = 30.0,
+        rear_vehicle_spacing_m: float = 25.0,
     ) -> None:
         super().__init__(env)
         self.reward_weights = reward_weights
@@ -81,9 +107,24 @@ class RiskDriveWrapper(gym.Wrapper):
         self.minimum_success_speed_mps = (
             minimum_success_speed_ratio * target_speed_mps
         )
+        if not 0.0 <= minimum_speed_opportunity_compliance <= 1.0:
+            raise ValueError(
+                "minimum_speed_opportunity_compliance must be between 0 and 1"
+            )
+        self.minimum_speed_opportunity_compliance = (
+            minimum_speed_opportunity_compliance
+        )
         self.safety_shield = safety_shield
         self.shield_gap_m = shield_gap_m
         self.shield_ttc_s = shield_ttc_s
+        self.randomize_background_traffic = randomize_background_traffic
+        if not 0.5 <= background_traffic_intensity <= 5.0:
+            raise ValueError(
+                "background_traffic_intensity must be between 0.5 and 5.0"
+            )
+        self.background_traffic_intensity = background_traffic_intensity
+        self.background_vehicle_overload = background_vehicle_overload
+        self.maximum_safety_supervisor = maximum_safety_supervisor
         self.necessary_lane_changes_only = necessary_lane_changes_only
         self.smooth_following = smooth_following
         self.assumed_car_length_m = assumed_car_length_m
@@ -99,12 +140,22 @@ class RiskDriveWrapper(gym.Wrapper):
         self.lane_change_target_ttc_s = lane_change_target_ttc_s
         self.lane_change_advantage_m = lane_change_advantage_m
         self.lane_change_cooldown_steps = lane_change_cooldown_steps
+        self.traffic_blocked_gap_m = traffic_blocked_gap_m
+        self.gentle_acceleration_gain = gentle_acceleration_gain
+        self.target_speed_step_mps = target_speed_step_mps
+        self.rear_escape_acceleration_gain = rear_escape_acceleration_gain
+        self.surround_ego_with_traffic = surround_ego_with_traffic
+        self.initial_rear_gap_m = initial_rear_gap_m
+        self.rear_vehicle_spacing_m = rear_vehicle_spacing_m
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane: int | None = None
         self.episode_metrics = EpisodeMetrics()
         self._previous_state: DrivingState | None = None
         self._previous_near_collision = False
         self._previous_following_gap_violation = False
+        self._background_vehicle_lanes: dict[int, int] = {}
+        self._background_hard_brake_events = 0
+        self._initial_rear_catchup_vehicles = 0
         self._roadside_origin_x: float | None = None
         self._roadside_center_y: float | None = None
         self._roadside_anchor: _RoadsideCameraAnchor | None = None
@@ -142,9 +193,97 @@ class RiskDriveWrapper(gym.Wrapper):
             if hasattr(vehicle, "target_speed"):
                 vehicle.target_speed = speed
 
+    def _distribute_traffic_around_ego(self) -> None:
+        """Place a seeded share of same-direction traffic behind the ego."""
+
+        if not self.surround_ego_with_traffic:
+            return
+        ego = self.highway.vehicle
+        background = [
+            vehicle
+            for vehicle in self.highway.road.vehicles
+            if vehicle is not ego
+        ]
+        if len(background) < 2:
+            return
+
+        rear_count = min(
+            len(background) - 1,
+            max(1, len(background) // 5),
+        )
+        lane_count = int(self.highway.config["lanes_count"])
+        ego_lane = int(ego.lane_index[2])
+        lane_order = [ego_lane] + [
+            lane
+            for offset in range(1, lane_count)
+            for lane in (ego_lane - offset, ego_lane + offset)
+            if 0 <= lane < lane_count
+        ]
+        ego_lane_geometry = self.highway.road.network.get_lane(ego.lane_index)
+        ego_longitudinal, _ego_lateral = ego_lane_geometry.local_coordinates(
+            ego.position
+        )
+
+        for index, vehicle in enumerate(background[:rear_count]):
+            target_lane_id = lane_order[index % len(lane_order)]
+            lane_index = (
+                ego.lane_index[0],
+                ego.lane_index[1],
+                target_lane_id,
+            )
+            lane = self.highway.road.network.get_lane(lane_index)
+            row = index // len(lane_order)
+            rear_gap = (
+                self.initial_rear_gap_m
+                + row * self.rear_vehicle_spacing_m
+            )
+            longitudinal = max(5.0, ego_longitudinal - rear_gap)
+            vehicle.position = lane.position(longitudinal, 0.0)
+            vehicle.heading = lane.heading_at(longitudinal)
+            vehicle.lane_index = lane_index
+            vehicle.lane = lane
+            if hasattr(vehicle, "target_lane_index"):
+                vehicle.target_lane_index = lane_index
+            if index % 2 == 0:
+                maximum_traffic_speed = (
+                    self.traffic_speed_range_mps[1]
+                    if self.traffic_speed_range_mps is not None
+                    else float(ego.speed) + 3.0
+                )
+                catchup_speed = min(
+                    maximum_traffic_speed,
+                    float(ego.speed)
+                    + float(self.highway.np_random.uniform(2.0, 4.0)),
+                )
+                if catchup_speed > float(ego.speed):
+                    vehicle.speed = catchup_speed
+                    if hasattr(vehicle, "target_speed"):
+                        vehicle.target_speed = catchup_speed
+                    self._initial_rear_catchup_vehicles += 1
+
+    def _background_position_counts(self) -> tuple[int, int]:
+        ego_x = float(self.highway.vehicle.position[0])
+        ahead = behind = 0
+        for vehicle in self.highway.road.vehicles:
+            if vehicle is self.highway.vehicle:
+                continue
+            if float(vehicle.position[0]) >= ego_x:
+                ahead += 1
+            else:
+                behind += 1
+        return ahead, behind
+
     def reset(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
         observation, info = self.env.reset(**kwargs)
+        if self.maximum_safety_supervisor:
+            # MDPVehicle's proportional speed controller uses this instance
+            # gain. Combined with the 0.8 m/s setpoint grid, it keeps normal
+            # positive acceleration gradual without weakening emergency
+            # deceleration.
+            self.highway.vehicle.KP_A = self.gentle_acceleration_gain
         self._initialize_same_direction_traffic()
+        self._initial_rear_catchup_vehicles = 0
+        self._distribute_traffic_around_ego()
         if self.traffic_speed_range_mps is not None:
             observation = self.highway.observation_type.observe()
         self.episode_metrics = EpisodeMetrics()
@@ -159,8 +298,40 @@ class RiskDriveWrapper(gym.Wrapper):
             self._following_clearance(self._previous_state)
             < self.following_minimum_gap_m
         )
+        background_vehicles = [
+            vehicle
+            for vehicle in self.highway.road.vehicles
+            if vehicle is not self.highway.vehicle
+        ]
+        initial_ahead, initial_behind = self._background_position_counts()
+        self.episode_metrics.initial_background_vehicles_ahead = initial_ahead
+        self.episode_metrics.initial_background_vehicles_behind = initial_behind
+        self.episode_metrics.initial_rear_catchup_vehicles = (
+            self._initial_rear_catchup_vehicles
+        )
+        for vehicle in background_vehicles:
+            configure_intensity = getattr(vehicle, "configure_intensity", None)
+            if configure_intensity is not None:
+                configure_intensity(self.background_traffic_intensity)
+        self._background_vehicle_lanes = {
+            id(vehicle): int(vehicle.lane_index[2])
+            for vehicle in background_vehicles
+        }
+        self._background_hard_brake_events = sum(
+            int(getattr(vehicle, "random_hard_brake_events", 0))
+            for vehicle in background_vehicles
+        )
         info = dict(info)
         info["riskdrive"] = serializable_state(self._previous_state)
+        info["background_traffic"] = {
+            "randomized": self.randomize_background_traffic,
+            "surrounds_ego": self.surround_ego_with_traffic,
+            "initial_vehicles_ahead": initial_ahead,
+            "initial_vehicles_behind": initial_behind,
+            "initial_rear_catchup_vehicles": (
+                self._initial_rear_catchup_vehicles
+            ),
+        }
         return observation, info
 
     def _road_center_y(self) -> float:
@@ -232,6 +403,62 @@ class RiskDriveWrapper(gym.Wrapper):
         if not np.isfinite(state.nearest_ahead_gap):
             return float("inf")
         return max(state.nearest_ahead_gap - self.assumed_car_length_m, 0.0)
+
+    def _traffic_opportunity(self, state: DrivingState) -> dict[str, Any]:
+        """Determine whether low speed is forced by safely unavoidable traffic."""
+
+        lane = int(self.highway.vehicle.lane_index[2])
+        lane_count = int(self.highway.config["lanes_count"])
+        following_clearance = self._following_clearance(state)
+        current_lane_blocked = (
+            following_clearance <= self.traffic_blocked_gap_m
+            or state.time_to_collision <= self.following_response_ttc_s
+        )
+        safe_escape_lane_available = False
+        if current_lane_blocked:
+            for target_lane in (lane - 1, lane + 1):
+                if not 0 <= target_lane < lane_count:
+                    continue
+                ahead, behind, front_ttc, rear_ttc = self._lane_safety(target_lane)
+                target_is_safe = (
+                    ahead >= self.lane_change_front_clearance_m
+                    and behind >= self.lane_change_rear_clearance_m
+                    and front_ttc >= self.lane_change_target_ttc_s
+                    and rear_ttc >= self.lane_change_target_ttc_s
+                )
+                meaningful_advantage = (
+                    ahead
+                    >= state.nearest_ahead_gap + self.lane_change_advantage_m
+                )
+                if target_is_safe and meaningful_advantage:
+                    safe_escape_lane_available = True
+                    break
+
+        traffic_limited = (
+            current_lane_blocked and not safe_escape_lane_available
+        )
+        lead_speed = self._front_vehicle_speed(lane)
+        flow_target_speed = (
+            min(self.target_speed_mps, max(lead_speed, 0.0))
+            if traffic_limited and np.isfinite(lead_speed)
+            else self.target_speed_mps
+        )
+        speed_opportunity = not traffic_limited
+        speed_opportunity_met = (
+            not speed_opportunity
+            or state.speed >= self.minimum_success_speed_mps
+        )
+        return {
+            "current_lane_blocked": current_lane_blocked,
+            "safe_escape_lane_available": safe_escape_lane_available,
+            "traffic_limited": traffic_limited,
+            "speed_opportunity": speed_opportunity,
+            "speed_opportunity_met": speed_opportunity_met,
+            "following_clearance_m": following_clearance,
+            "blocked_gap_m": self.traffic_blocked_gap_m,
+            "minimum_success_speed_mps": self.minimum_success_speed_mps,
+            "flow_target_speed_mps": flow_target_speed,
+        }
 
     def _lane_change_target(
         self,
@@ -337,6 +564,50 @@ class RiskDriveWrapper(gym.Wrapper):
         lane = int(self.highway.vehicle.lane_index[2])
         target_lane = self._lane_change_target(action, actions, lane)
 
+        if self.maximum_safety_supervisor:
+            ego = self.highway.vehicle
+            ego.KP_A = self.gentle_acceleration_gain
+            current = self._state()
+            clearance = self._following_clearance(current)
+            if clearance < self.following_minimum_gap_m or (
+                current.time_to_collision < self.shield_ttc_s
+            ):
+                ego.target_speed = max(0.0, float(ego.speed) - 4.0)
+                return actions["IDLE"], "maximum_emergency_brake"
+            _ahead, behind, _front_ttc, rear_ttc = self._lane_safety(lane)
+            rear_clearance = (
+                max(behind - self.assumed_car_length_m, 0.0)
+                if np.isfinite(behind)
+                else float("inf")
+            )
+            rear_collision_threat = (
+                rear_clearance < self.following_minimum_gap_m
+                or rear_ttc < self.shield_ttc_s
+            )
+            clear_escape_path_ahead = (
+                clearance >= self.following_response_gap_m
+                and current.time_to_collision
+                >= self.following_response_ttc_s
+            )
+            if rear_collision_threat and clear_escape_path_ahead:
+                # A fast-closing rear vehicle is the one exception to the
+                # gentle positive-acceleration gain. The front-clearance check
+                # prevents this escape response from accelerating into traffic.
+                ego.KP_A = self.rear_escape_acceleration_gain
+                return actions["FASTER"], "rear_collision_escape"
+            traffic_opportunity = self._traffic_opportunity(current)
+            current_lane_blocked = bool(
+                traffic_opportunity["current_lane_blocked"]
+            )
+            if target_lane is None and not current_lane_blocked:
+                if (
+                    current.speed < self.minimum_success_speed_mps
+                    and action != actions["FASTER"]
+                ):
+                    return actions["FASTER"], "open_road_speed_recovery"
+                if action == actions["SLOWER"]:
+                    return actions["IDLE"], "unnecessary_brake_rejected"
+
         if self.necessary_lane_changes_only and target_lane is not None:
             guarded_action, reason = self._disciplined_lane_change_guard(action, actions)
             if reason is None and guarded_action == action:
@@ -430,14 +701,17 @@ class RiskDriveWrapper(gym.Wrapper):
         current = self._state()
         previous = self._previous_state or current
         dt = 1.0 / self.policy_frequency
+        traffic_opportunity = self._traffic_opportunity(current)
+        traffic_limited = bool(traffic_opportunity["traffic_limited"])
 
         progress_score = np.clip(
             (current.x - previous.x) / max(self.target_speed_mps * dt, 0.01),
             -1.0,
             1.5,
         )
+        flow_target_speed = float(traffic_opportunity["flow_target_speed_mps"])
         safe_speed_score = np.clip(
-            1.0 - abs(current.speed - self.target_speed_mps) / self.target_speed_mps,
+            1.0 - abs(current.speed - flow_target_speed) / self.target_speed_mps,
             -1.0,
             1.0,
         )
@@ -454,18 +728,41 @@ class RiskDriveWrapper(gym.Wrapper):
             and not unsafe_lane_change
             and previous.nearest_ahead_gap < self.passing_gap_m
         )
-        speed_deficit = max(self.target_speed_mps - current.speed, 0.0) / (
-            self.target_speed_mps
+        speed_deficit = (
+            0.0
+            if traffic_limited
+            else max(self.target_speed_mps - current.speed, 0.0)
+            / self.target_speed_mps
         )
         acceleration = (current.speed - previous.speed) / dt
         hard_braking = acceleration <= self.hard_brake_mps2
-        average_speed = (
-            self.episode_metrics.speed_sum + current.speed
-        ) / (self.episode_metrics.steps + 1)
+        speed_opportunity = bool(traffic_opportunity["speed_opportunity"])
+        speed_opportunity_met = bool(
+            traffic_opportunity["speed_opportunity_met"]
+        )
+        prospective_speed_opportunities = (
+            self.episode_metrics.speed_opportunity_steps
+            + int(speed_opportunity)
+        )
+        prospective_speed_opportunities_met = (
+            self.episode_metrics.speed_opportunity_met_steps
+            + int(speed_opportunity and speed_opportunity_met)
+        )
+        opportunity_compliance = (
+            prospective_speed_opportunities_met
+            / prospective_speed_opportunities
+            if prospective_speed_opportunities
+            else 1.0
+        )
+        completion_speed_requirement_met = (
+            self.minimum_success_speed_mps <= 0
+            or opportunity_compliance
+            >= self.minimum_speed_opportunity_compliance
+        )
         completion = (
             truncated
             and not collision
-            and average_speed >= self.minimum_success_speed_mps
+            and completion_speed_requirement_met
         )
 
         components = {
@@ -478,6 +775,7 @@ class RiskDriveWrapper(gym.Wrapper):
             "unsafe_lane_change": float(unsafe_lane_change),
             "hard_braking": float(hard_braking),
             "overspeed": float(overspeed),
+            "supervisor_intervention": float(shield_reason is not None),
             "completion": float(completion),
         }
         weights = self.reward_weights
@@ -491,6 +789,8 @@ class RiskDriveWrapper(gym.Wrapper):
             - weights.unsafe_lane_change * components["unsafe_lane_change"]
             - weights.hard_braking * components["hard_braking"]
             - weights.overspeed * components["overspeed"]
+            - weights.supervisor_intervention
+            * components["supervisor_intervention"]
             + weights.completion_bonus * components["completion"]
         )
 
@@ -504,6 +804,26 @@ class RiskDriveWrapper(gym.Wrapper):
             current.near_collision and not self._previous_near_collision
         )
         metrics.hard_brakes += int(hard_braking)
+        background_vehicles = [
+            vehicle
+            for vehicle in self.highway.road.vehicles
+            if vehicle is not self.highway.vehicle
+        ]
+        for vehicle in background_vehicles:
+            vehicle_id = id(vehicle)
+            lane = int(vehicle.lane_index[2])
+            previous_lane = self._background_vehicle_lanes.get(vehicle_id, lane)
+            metrics.background_lane_changes += int(lane != previous_lane)
+            self._background_vehicle_lanes[vehicle_id] = lane
+        background_hard_brake_events = sum(
+            int(getattr(vehicle, "random_hard_brake_events", 0))
+            for vehicle in background_vehicles
+        )
+        metrics.background_hard_brakes += max(
+            0,
+            background_hard_brake_events - self._background_hard_brake_events,
+        )
+        self._background_hard_brake_events = background_hard_brake_events
         following_clearance = self._following_clearance(current)
         if np.isfinite(following_clearance):
             metrics.minimum_following_gap_m = min(
@@ -518,6 +838,23 @@ class RiskDriveWrapper(gym.Wrapper):
             and not self._previous_following_gap_violation
         )
         metrics.shield_interventions += int(shield_reason is not None)
+        dangerous_intervention = (
+            shield_reason in DANGEROUS_SUPERVISOR_REASONS
+        )
+        metrics.dangerous_supervisor_interventions += int(
+            dangerous_intervention
+        )
+        metrics.routine_supervisor_interventions += int(
+            shield_reason is not None and not dangerous_intervention
+        )
+        metrics.traffic_limited_steps += int(traffic_limited)
+        metrics.speed_opportunity_steps += int(speed_opportunity)
+        metrics.speed_opportunity_met_steps += int(
+            speed_opportunity and speed_opportunity_met
+        )
+        metrics.avoidable_slow_steps += int(
+            speed_opportunity and not speed_opportunity_met
+        )
         metrics.collision = metrics.collision or collision
 
         info = dict(info)
@@ -529,8 +866,10 @@ class RiskDriveWrapper(gym.Wrapper):
                 self.safety_shield
                 or self.necessary_lane_changes_only
                 or self.smooth_following
+                or self.maximum_safety_supervisor
             ),
             "intervened": shield_reason is not None,
+            "dangerous_intervention": dangerous_intervention,
             "reason": shield_reason,
             "requested_action": requested_action,
             "effective_action": effective_action,
@@ -548,12 +887,47 @@ class RiskDriveWrapper(gym.Wrapper):
             "target_gap_m": self.following_target_gap_m,
             "minimum_gap_m": self.following_minimum_gap_m,
             "response_ttc_s": self.following_response_ttc_s,
+            "normal_target_speed_step_mps": self.target_speed_step_mps,
+            "normal_acceleration_gain": self.gentle_acceleration_gain,
+            "rear_escape_acceleration_gain": (
+                self.rear_escape_acceleration_gain
+            ),
+        }
+        info["maximum_safety_supervisor"] = {
+            "enabled": self.maximum_safety_supervisor,
+            "collision_avoidance_is_guaranteed": False,
+            "emergency_trigger_gap_m": self.following_minimum_gap_m,
+            "minimum_buffer_m": self.following_minimum_gap_m,
+            "emergency_ttc_s": self.shield_ttc_s,
+            "requires_request_only_lane_changes": self.necessary_lane_changes_only,
+        }
+        info["traffic_opportunity"] = traffic_opportunity
+        info["background_traffic"] = {
+            "randomized": self.randomize_background_traffic,
+            "intensity": self.background_traffic_intensity,
+            "overload": self.background_vehicle_overload,
+            "vehicle_count": len(background_vehicles),
+            "initial_vehicles_ahead": (
+                metrics.initial_background_vehicles_ahead
+            ),
+            "initial_vehicles_behind": (
+                metrics.initial_background_vehicles_behind
+            ),
+            "initial_rear_catchup_vehicles": (
+                metrics.initial_rear_catchup_vehicles
+            ),
+            "surrounds_ego": self.surround_ego_with_traffic,
+            "lane_changes": metrics.background_lane_changes,
+            "hard_brakes": metrics.background_hard_brakes,
         }
         if terminated or truncated:
             episode_metrics = metrics.to_dict(
                 self.policy_frequency,
                 horizon_completed=bool(truncated),
                 minimum_success_speed_mps=self.minimum_success_speed_mps,
+                minimum_speed_opportunity_compliance=(
+                    self.minimum_speed_opportunity_compliance
+                ),
             )
             episode_metrics["terminated_early"] = bool(terminated and not truncated)
             info["episode_metrics"] = episode_metrics
@@ -630,6 +1004,10 @@ def make_env(
     render_camera: str = "ego",
     observation_mode: str = "kinematics",
     safety_shield: bool = False,
+    randomize_background_traffic: bool = False,
+    background_traffic_intensity: float = 1.0,
+    background_vehicle_overload: bool = False,
+    maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
 ) -> gym.Env:
@@ -646,12 +1024,30 @@ def make_env(
     if observation_mode not in OBSERVATION_MODES:
         raise ValueError(f"observation_mode must be one of {OBSERVATION_MODES}")
     config = highway_config(scenario_config)
-    if smooth_following:
-        # A 1 m/s speed grid keeps each high-level SLOWER command gradual.
+    if background_vehicle_overload:
+        config["vehicles_count"] = max(
+            int(config["vehicles_count"]),
+            OVERLOAD_BACKGROUND_VEHICLES,
+        )
+        config["vehicles_density"] = max(
+            float(config["vehicles_density"]),
+            OVERLOAD_VEHICLE_DENSITY,
+        )
+    if randomize_background_traffic:
+        config["other_vehicles_type"] = "riskdrive.traffic.RandomTrafficVehicle"
+    effective_safety_shield = safety_shield or maximum_safety_supervisor
+    effective_lane_guard = (
+        necessary_lane_changes_only or maximum_safety_supervisor
+    )
+    effective_following = smooth_following or maximum_safety_supervisor
+    if effective_following:
+        # A 0.8 m/s speed grid keeps ordinary acceleration and braking gradual.
         # The saved DQN action space remains unchanged at five actions.
-        config["action"]["target_speeds"] = [
-            float(speed) for speed in range(0, 33)
-        ]
+        config["action"]["target_speeds"] = np.linspace(
+            0.0,
+            32.0,
+            41,
+        ).tolist()
     if render_mode == "rgb_array":
         config["offscreen_rendering"] = True
         config["screen_width"] = 1280
@@ -669,16 +1065,39 @@ def make_env(
         traffic_speed_range_mps=scenario_config.traffic_speed_range_mps,
         render_camera=render_camera,
         minimum_success_speed_ratio=0.70
-        if (
-            isinstance(reward_profile, str)
-            and reward_profile == "safety_v2"
-            or isinstance(reward_profile, RewardWeights)
-            and reward_profile.completion_bonus > 0
-        )
+        if weights.completion_bonus > 0
         else 0.0,
-        safety_shield=safety_shield,
-        necessary_lane_changes_only=necessary_lane_changes_only,
-        smooth_following=smooth_following,
+        safety_shield=effective_safety_shield,
+        randomize_background_traffic=randomize_background_traffic,
+        background_traffic_intensity=background_traffic_intensity,
+        background_vehicle_overload=background_vehicle_overload,
+        maximum_safety_supervisor=maximum_safety_supervisor,
+        necessary_lane_changes_only=effective_lane_guard,
+        smooth_following=effective_following,
+        shield_gap_m=18.0 if maximum_safety_supervisor else 12.0,
+        shield_ttc_s=4.0 if maximum_safety_supervisor else 2.5,
+        following_response_gap_m=20.0 if maximum_safety_supervisor else 15.0,
+        following_target_gap_m=7.5,
+        following_minimum_gap_m=5.0,
+        following_response_ttc_s=6.0 if maximum_safety_supervisor else 4.0,
+        lane_change_need_gap_m=18.0 if maximum_safety_supervisor else 20.0,
+        lane_change_front_clearance_m=30.0
+        if maximum_safety_supervisor
+        else 25.0,
+        lane_change_rear_clearance_m=25.0
+        if maximum_safety_supervisor
+        else 18.0,
+        lane_change_target_ttc_s=6.0
+        if maximum_safety_supervisor
+        else 4.0,
+        gentle_acceleration_gain=1.0,
+        target_speed_step_mps=0.8,
+        rear_escape_acceleration_gain=1.0 / 0.6,
+        surround_ego_with_traffic=(
+            randomize_background_traffic or maximum_safety_supervisor
+        ),
+        initial_rear_gap_m=30.0,
+        rear_vehicle_spacing_m=25.0,
     )
     if observation_mode == "lane_safety":
         return LaneSafetyObservationWrapper(wrapped)

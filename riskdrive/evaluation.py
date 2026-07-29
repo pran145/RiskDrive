@@ -38,6 +38,10 @@ def run_episode(
     render_camera: str = "ego",
     observation_mode: str = "auto",
     safety_shield: bool = False,
+    randomize_background_traffic: bool = False,
+    background_traffic_intensity: float = 1.0,
+    background_vehicle_overload: bool = False,
+    maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
 ) -> tuple[EpisodeResult, list[np.ndarray]]:
@@ -57,6 +61,10 @@ def run_episode(
         render_camera=render_camera,
         observation_mode=resolved_observation_mode,
         safety_shield=safety_shield,
+        randomize_background_traffic=randomize_background_traffic,
+        background_traffic_intensity=background_traffic_intensity,
+        background_vehicle_overload=background_vehicle_overload,
+        maximum_safety_supervisor=maximum_safety_supervisor,
         necessary_lane_changes_only=necessary_lane_changes_only,
         smooth_following=smooth_following,
     )
@@ -89,6 +97,10 @@ def evaluate_policy(
     seeds: Iterable[int],
     observation_mode: str = "auto",
     safety_shield: bool = False,
+    randomize_background_traffic: bool = False,
+    background_traffic_intensity: float = 1.0,
+    background_vehicle_overload: bool = False,
+    maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
 ) -> list[EpisodeResult]:
@@ -100,6 +112,10 @@ def evaluate_policy(
             seed=seed,
             observation_mode=observation_mode,
             safety_shield=safety_shield,
+            randomize_background_traffic=randomize_background_traffic,
+            background_traffic_intensity=background_traffic_intensity,
+            background_vehicle_overload=background_vehicle_overload,
+            maximum_safety_supervisor=maximum_safety_supervisor,
             necessary_lane_changes_only=necessary_lane_changes_only,
             smooth_following=smooth_following,
         )[0]
@@ -130,6 +146,7 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "scenario": results[0].scenario,
         "collision_rate": mean("collision"),
         "success_rate": mean("success"),
+        "flow_adjusted_success_rate": mean("flow_adjusted_success"),
         "success_rate_wilson_95_lower": success_lower,
         "success_rate_wilson_95_upper": success_upper,
         "average_speed_mps": mean("average_speed_mps"),
@@ -145,7 +162,39 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "following_gap_violations_per_episode": mean(
             "following_gap_violations"
         ),
+        "background_lane_changes_per_episode": mean(
+            "background_lane_changes"
+        ),
+        "background_hard_brakes_per_episode": mean(
+            "background_hard_brakes"
+        ),
         "shield_interventions_per_episode": mean("shield_interventions"),
+        "dangerous_supervisor_interventions_per_episode": mean(
+            "dangerous_supervisor_interventions"
+        ),
+        "routine_supervisor_interventions_per_episode": mean(
+            "routine_supervisor_interventions"
+        ),
+        "initial_background_vehicles_ahead": mean(
+            "initial_background_vehicles_ahead"
+        ),
+        "initial_background_vehicles_behind": mean(
+            "initial_background_vehicles_behind"
+        ),
+        "initial_rear_catchup_vehicles": mean(
+            "initial_rear_catchup_vehicles"
+        ),
+        "episodes_with_ahead_traffic_rate": mean(
+            "initial_ahead_traffic_present"
+        ),
+        "episodes_with_rear_traffic_rate": mean(
+            "initial_rear_traffic_present"
+        ),
+        "traffic_limited_fraction": mean("traffic_limited_fraction"),
+        "speed_opportunity_compliance": mean(
+            "speed_opportunity_compliance"
+        ),
+        "avoidable_slow_steps_per_episode": mean("avoidable_slow_steps"),
         "average_return": mean("return"),
     }
 

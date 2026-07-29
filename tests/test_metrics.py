@@ -44,8 +44,25 @@ def test_adjacent_lane_does_not_affect_gap() -> None:
 
 
 def test_episode_summary() -> None:
-    metrics = EpisodeMetrics(steps=10, speed_sum=200, collision=False)
+    metrics = EpisodeMetrics(
+        steps=10,
+        speed_sum=200,
+        collision=False,
+        shield_interventions=3,
+        dangerous_supervisor_interventions=1,
+        routine_supervisor_interventions=2,
+        initial_background_vehicles_ahead=8,
+        initial_background_vehicles_behind=4,
+        initial_rear_catchup_vehicles=2,
+    )
     result = metrics.to_dict(policy_frequency=5, horizon_completed=True)
     assert result["duration_seconds"] == 2
     assert result["average_speed_mps"] == 20
+    assert result["dangerous_supervisor_interventions"] == 1
+    assert result["routine_supervisor_interventions"] == 2
+    assert result["initial_background_vehicles_ahead"] == 8
+    assert result["initial_background_vehicles_behind"] == 4
+    assert result["initial_rear_catchup_vehicles"] == 2
+    assert result["initial_ahead_traffic_present"] is True
+    assert result["initial_rear_traffic_present"] is True
     assert result["success"] is True

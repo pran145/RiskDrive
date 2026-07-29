@@ -37,7 +37,8 @@ These are experimental simulation results, not real-world driving performance.
 
 - HighwayEnv with five discrete actions: lane left, idle/maintain, lane right,
   accelerate, and brake.
-- Aggressive, balanced, cautious, and collision-dominant `safety_v2` rewards.
+- Aggressive, balanced, cautious, collision-dominant `safety_v2`,
+  maximum-penalty `safety_max`, and opportunity-aware `flow_safe_max` rewards.
 - Direct dense-traffic DQN training.
 - A five-stage same-direction curriculum with 80%→95% promotion gates.
 - Lane-centric safety observations with front/rear gaps and closing speeds.
@@ -50,9 +51,13 @@ These are experimental simulation results, not real-world driving performance.
   different target speed.
 - A Streamlit replay and results dashboard.
 
-In HighwayEnv there is no fixed geographic destination. RiskDrive therefore
-defines **success** as surviving the configured episode horizon without a
-collision. This definition is used consistently by all agents.
+In HighwayEnv there is no fixed geographic destination. RiskDrive defines
+**success** as surviving the configured episode horizon without a collision
+while maintaining adequate speed whenever a safe traffic opportunity exists.
+Low speed is accepted when the current lane is blocked within 30 m and neither
+adjacent lane has both the required safety margins and a meaningful advantage.
+This prevents gridlock from being scored as a failure without allowing a model
+to earn success by stopping on an open road.
 
 ## Project structure
 
@@ -86,7 +91,7 @@ Run the fast checks:
 
 ```bash
 pytest
-python scripts/smoke_test.py
+python -m scripts.smoke_test
 ```
 
 ## Establish the baseline first
@@ -160,7 +165,14 @@ benchmark.
 
 ### Watch training live
 
-Add `--visualize` to show the current highway frame and rolling learning
+Every training command now shows a low-overhead terminal progress bar with
+overall steps, current curriculum level and block, elapsed time, throughput,
+and estimated time remaining. The percentage is the fraction of the configured
+step budget; curriculum training can complete early when every safety gate
+passes. Use `--progress-update-seconds` to adjust its update interval or
+`--no-progress-bar` to disable it.
+
+Add `--visualize` to also show the current highway frame and rolling learning
 metrics while DQN trains. New safety-v2 runs use a 10,000-step replay-buffer
 warm-up:
 
@@ -253,6 +265,162 @@ For direct training, validation runs every 25,000 steps on fixed unseen seeds
 and saves `<run-name>_best.zip`. Use `--stop-on-target` to stop after observed
 validation success reaches the configured target.
 
+### Maximum-safety 1×→5× curriculum
+
+This is the strongest simulated-safety training mode. It starts with almost no
+traffic, then increases both the number of surrounding cars and randomized
+traffic stress:
+
+| Stage | Cars | Stress | Success gate |
+|---|---:|---:|---:|
+| `safety_sparse_1x` | 2 | 1× | 90% |
+| `safety_light_1_5x` | 6 | 1.5× | 92% |
+| `safety_moderate_2x` | 12 | 2× | 93% |
+| `safety_busy_2_5x` | 20 | 2.5× | 94% |
+| `safety_dense_3x` | 30 | 3× | 95% |
+| `safety_heavy_4x` | 40 | 4× | 95% |
+| `safety_overload_5x` | 50 | 5× | 95% |
+
+Every stage trains with the maximum-safety supervisor and evaluates on unseen,
+deterministic seed ranges. Promotion requires the success percentage shown
+above, zero collisions, zero sub-5-m following-buffer events, zero unsafe lane
+changes, and zero **dangerous** supervisor rescues. Routine flow corrections
+are allowed only up to `0.05` per episode (at most 10 across a 200-episode
+promotion test). This prevents a weak policy from qualifying because the
+runtime rescued unsafe behavior while still allowing rare, non-dangerous
+corrections such as rejecting an unnecessary brake.
+Qualification traffic now explicitly surrounds the ego vehicle at reset:
+approximately 20% of background cars begin behind it and 80% begin ahead.
+Rear traffic is placed in the ego lane first and then distributed across
+adjacent lanes, with 30 m initial center-to-center clearance and 25 m spacing
+between rear rows. A seeded half of the rear group starts 2–4 m/s faster,
+within each scenario's speed range, so those cars approach naturally during
+the episode instead of spawning dangerously close. All vehicles still travel
+in the same direction. Qualification and dashboard episodes last 60 seconds
+so the catch-up behavior has time to develop. Every promotion test must report
+both ahead and rear traffic in 100% of its episodes or the test is rejected as
+invalid.
+
+Run up to five million steps:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind safety \
+  --profile safety_max \
+  --observation-mode lane_safety \
+  --steps-per-level 200000 \
+  --promotion-episodes 200 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 42 \
+  --run-name selfdrivev3_maxsafety \
+  --save-replay-buffer \
+  --visualize
+```
+
+The principal outputs are
+`artifacts/models/selfdrivev3_maxsafety_best.zip`,
+`artifacts/models/selfdrivev3_maxsafety_manifest.json`, and loss/progress plots
+under `artifacts/training/`. Training stops at a stage that cannot pass after
+five blocks instead of presenting an unsafe checkpoint as qualified.
+
+No finite simulator test can guarantee zero crashes in every possible future
+condition. Here, “maximum safety” means strong preventive controls and a zero
+observed-event gate over the configured held-out seeds; it does not make the
+project suitable for a real vehicle.
+
+### Fine-tune for maximum safe traffic flow
+
+`flow_safe_max` retains a `-150` collision penalty and strict lane/gap safety,
+but increases the incentive to maintain 25 m/s whenever a safe route exists
+and rewards a necessary safe pass. When all safe options are blocked, its
+speed-deficit penalty is disabled and the safe-speed target becomes the lead
+vehicle's speed.
+
+Resume the best safety checkpoint at level 3 (the 2× stage) with a fresh replay
+buffer because the reward definition changed:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind safety \
+  --start-level 3 \
+  --profile flow_safe_max \
+  --observation-mode lane_safety \
+  --resume-model artifacts/models/selfdrivev3_maxsafety_best.zip \
+  --steps-per-level 200000 \
+  --promotion-episodes 200 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 43 \
+  --run-name selfdrivev4_flowaware \
+  --save-replay-buffer \
+  --visualize
+```
+
+Do not pass the older replay buffer: it contains rewards calculated under the
+previous fixed-speed definition.
+
+If the strict zero-event gate stops a run before overload traffic, a separate
+research run can continue through every remaining stage with
+`--continue-on-promotion-failure`. This guarantees exposure to the 5× training
+scenario, not successful qualification. Failed gates remain in the manifest,
+`completed_all_levels` stays false, and only `reached_final_level` becomes true.
+
+After `selfdrivev4_flowaware` finishes, continue from its safest checkpoint:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind safety \
+  --start-level 4 \
+  --continue-on-promotion-failure \
+  --profile flow_safe_max \
+  --observation-mode lane_safety \
+  --resume-model artifacts/models/selfdrivev4_flowaware_best.zip \
+  --steps-per-level 200000 \
+  --promotion-episodes 200 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 44 \
+  --run-name selfdrivev4_overload_forced \
+  --save-replay-buffer \
+  --visualize
+```
+
+For the final V5 run, use the dedicated five-stage curriculum. It trains five
+200,000-step blocks—exactly 1,000,000 steps—at each of 1×, 2×, 3×, 4×, and 5×,
+continuing through intermediate gate failures while recording them:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind qualification \
+  --continue-on-promotion-failure \
+  --train-full-level-budget \
+  --profile flow_safe_max \
+  --observation-mode lane_safety \
+  --resume-model artifacts/models/selfdrivev4_flowaware_best.zip \
+  --resume-replay-buffer artifacts/models/selfdrivev4_flowaware_replay_buffer.pkl \
+  --steps-per-level 200000 \
+  --promotion-episodes 200 \
+  --max-level-blocks 5 \
+  --max-total-steps 5000000 \
+  --seed 45 \
+  --run-name selfdrivev5_final_accel \
+  --save-replay-buffer \
+  --visualize
+```
+
+This schedules exactly five million new steps if the process is not
+interrupted. The saved final outputs are
+`artifacts/models/selfdrivev5_final_accel_best.zip`,
+`artifacts/models/selfdrivev5_final_accel.zip`, and
+`artifacts/models/selfdrivev5_final_accel_manifest.json`. Qualification still
+depends on the recorded 95% success and safety gates and the separate final
+1,000-seed evaluation; the name “final” is not itself a safety guarantee.
+
 ### Continue a model
 
 The older balanced model expects the original kinematics observation. It can be
@@ -317,6 +485,24 @@ python -m riskdrive.evaluate \
   --output artifacts/evaluations/selfdrivev2_seed45_shielded
 ```
 
+After maximum-safety training, test the final 5× stage on 1,000 new seeds:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev3_maxsafety_best.zip \
+  --profile safety_max \
+  --scenario safety_overload_5x \
+  --observation-mode auto \
+  --maximum-safety-supervisor \
+  --randomize-background-traffic \
+  --background-traffic-intensity 5 \
+  --episodes 1000 \
+  --seed-start 50000 \
+  --target-success-rate 0.95 \
+  --output artifacts/evaluations/selfdrivev3_maxsafety_5x_final
+```
+
 Legacy example:
 
 ```bash
@@ -363,24 +549,62 @@ Use **Random test** to select one of the same-direction scenarios plus a random
 seed from the complete 32-bit simulation range (`0`–`4,294,967,295`) and start
 the replay immediately.
 
-Dashboard replays enable request-only, last-resort lane control. The runtime
+Dashboard replays enable the maximum-safety supervisor with request-only,
+last-resort lane control. The runtime
 never initiates a pass by itself. It considers a lane change only when the AI
 explicitly requests `LANE_LEFT` or `LANE_RIGHT`, the current lane is blocked
-within 20 m, the destination has at least 25 m of front clearance and 18 m of
-rear clearance, time-to-collision margins are at least 4 seconds, and the new
+within 18 m, the destination has at least 30 m of front clearance and 25 m of
+rear clearance, time-to-collision margins are at least 6 seconds, and the new
 lane offers a clear advantage. It then permits one requested safe return to the
 original lane. A 2.4-second cooldown prevents weaving without forcing the
-vehicle to stay in one lane for the full episode. Guard
-interventions are displayed separately so the filtered demo is not confused
-with raw-policy performance; the reported 92.8% final test remains an
-unshielded result.
+vehicle to stay in one lane for the full episode. Dangerous rescues and
+routine corrections are displayed separately so the filtered demo is not
+confused with raw-policy performance; the reported 92.8% final test remains
+an unshielded result.
 Dashboard replays also use smooth car-following control. The ego vehicle reacts
-by 15 m (three car lengths) or when time-to-collision falls below 4 seconds,
-targets 7.5 m of bumper-to-bumper clearance, and treats 5 m as the minimum
-buffer. One-metre-per-second target-speed increments reduce sudden braking.
+by 20 m (four car lengths) or when time-to-collision falls below 6 seconds,
+targets 7.5 m (1.5 assumed car lengths) of bumper-to-bumper clearance, and
+treats 5 m (one car length) as the emergency buffer. Normal target-speed
+increments are 0.8 m/s with a gentler positive-acceleration gain, keeping
+ordinary acceleration and braking smooth without making acceleration
+unnecessarily sluggish. The stronger brake path activates only below the 5 m
+buffer or under a dangerous time-to-collision condition.
 When the lead vehicle is slower, smooth following remains the default; a pass
 can happen only as a last resort after the AI requests it and the lane guard
 confirms that the destination lane is safe.
+On an open road, the supervisor rejects an unnecessary `SLOWER` action and
+gradually recovers speed if the ego falls below the minimum flow speed. It
+never initiates a lane change: the AI or dashboard user must request one, and
+the request must still be necessary and pass every lane-safety check.
+If a fast-closing vehicle creates a critical rear gap or rear
+time-to-collision threat, the supervisor temporarily removes the gentle
+acceleration gain and requests forward escape acceleration—but only when at
+least 20 m is clear ahead and front time-to-collision is at least 6 seconds.
+It will not accelerate into blocked traffic.
+Surrounding dashboard traffic uses seeded individual driver profiles. Background
+cars make occasional gap-checked lane changes and short hard-braking events,
+while continuing to travel in the same highway direction. The selected seed
+reproduces the same traffic events, and each replay reports background lane
+changes and hard brakes separately from the ego vehicle's metrics.
+Individual cars draw from wider event-rate, braking-duration, and braking-force
+ranges so the timing and severity vary noticeably between surrounding drivers.
+Dashboard replays now run a **3×–5× overload test** for every seed and every
+same-direction scenario, defaulting to 5×. The environment creates at least 50
+surrounding cars at high density and scales each randomized driver's event
+pressure and braking severity with the selected level. Explicit safety gaps
+still apply to surrounding-car lane changes and hard brakes. This is intended
+to probe failure limits, not represent ordinary highway driving.
+If an episode completes but falls below the 5 m bumper buffer, the dashboard
+shows an orange **SAFETY LIMIT REACHED** state instead of labeling the replay
+fully safe.
+The dashboard reports traffic-limited time, open-road speed compliance, and
+avoidable slow steps. If it avoids a collision but drives too slowly while a
+safe path is available, the dashboard shows **PERFORMANCE LIMIT REACHED**.
+Driving slowly because all safe options are blocked is treated as correct
+congestion-following behavior.
+It also reports the number of vehicles that began ahead of and behind the ego,
+plus the number assigned a safe rear catch-up profile, making the
+surrounding-traffic test directly visible.
 The default dashboard scenario is `flow_challenge`. All vehicles travel in
 the same world direction. Dashboard replays use a roadside camera that remains
 fixed while traffic moves left-to-right, then cuts to the next highway section

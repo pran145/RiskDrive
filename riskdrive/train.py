@@ -21,11 +21,18 @@ from riskdrive.config import (
     FLOW_PROMOTION_THRESHOLDS,
     LEGACY_CURRICULUM_LEVELS,
     OBSERVATION_MODES,
+    QUALIFICATION_CURRICULUM_LEVELS,
+    QUALIFICATION_CURRICULUM_STRESS,
+    QUALIFICATION_PROMOTION_THRESHOLDS,
     REWARD_PROFILES,
+    SAFETY_CURRICULUM_LEVELS,
+    SAFETY_CURRICULUM_STRESS,
+    SAFETY_PROMOTION_THRESHOLDS,
     TRAFFIC_SCENARIOS,
 )
 from riskdrive.environment import make_env
 from riskdrive.evaluation import evaluate_policy, summarize
+from riskdrive.progress import TerminalProgressCallback
 from riskdrive.visualization import TrainingVisualizer
 
 
@@ -56,6 +63,9 @@ def vector_env(
     render_mode: str | None = None,
     render_camera: str = "ego",
     observation_mode: str = "kinematics",
+    randomize_background_traffic: bool = False,
+    background_traffic_intensity: float = 1.0,
+    maximum_safety_supervisor: bool = False,
 ) -> VecMonitor:
     def factory() -> Any:
         return make_env(
@@ -64,6 +74,9 @@ def vector_env(
             render_mode=render_mode,
             render_camera=render_camera,
             observation_mode=observation_mode,
+            randomize_background_traffic=randomize_background_traffic,
+            background_traffic_intensity=background_traffic_intensity,
+            maximum_safety_supervisor=maximum_safety_supervisor,
         )
 
     env = VecMonitor(DummyVecEnv([factory]))
@@ -120,20 +133,67 @@ def load_or_build_model(
     return model
 
 
-def combine_callbacks(
-    visualizer: TrainingVisualizer | None,
-    validation_callback: SafetyEvalCallback | None,
-) -> BaseCallback | None:
-    callbacks = [
-        callback
-        for callback in (visualizer, validation_callback)
-        if callback is not None
-    ]
-    if not callbacks:
+def combine_callbacks(*callbacks: BaseCallback | None) -> BaseCallback | None:
+    active_callbacks = [callback for callback in callbacks if callback is not None]
+    if not active_callbacks:
         return None
-    if len(callbacks) == 1:
-        return callbacks[0]
-    return CallbackList(callbacks)
+    if len(active_callbacks) == 1:
+        return active_callbacks[0]
+    return CallbackList(active_callbacks)
+
+
+def meets_promotion_criteria(
+    summary: dict[str, Any],
+    target_success_rate: float,
+    *,
+    require_zero_collisions: bool = False,
+    require_zero_gap_violations: bool = False,
+    require_zero_unsafe_lane_changes: bool = False,
+    require_zero_supervisor_interventions: bool = False,
+    require_zero_dangerous_interventions: bool = False,
+    max_supervisor_interventions_per_episode: float | None = None,
+    require_ahead_and_rear_traffic: bool = False,
+) -> bool:
+    """Apply explicit held-out success and safety gates."""
+
+    return (
+        float(summary["success_rate"]) >= target_success_rate
+        and (
+            not require_zero_collisions
+            or float(summary["collision_rate"]) == 0.0
+        )
+        and (
+            not require_zero_gap_violations
+            or float(summary["following_gap_violations_per_episode"]) == 0.0
+        )
+        and (
+            not require_zero_unsafe_lane_changes
+            or float(summary["unsafe_lane_changes_per_episode"]) == 0.0
+        )
+        and (
+            not require_zero_supervisor_interventions
+            or float(summary["shield_interventions_per_episode"]) == 0.0
+        )
+        and (
+            not require_zero_dangerous_interventions
+            or float(
+                summary["dangerous_supervisor_interventions_per_episode"]
+            )
+            == 0.0
+        )
+        and (
+            max_supervisor_interventions_per_episode is None
+            or float(summary["shield_interventions_per_episode"])
+            <= max_supervisor_interventions_per_episode
+        )
+        and (
+            not require_ahead_and_rear_traffic
+            or (
+                float(summary["episodes_with_ahead_traffic_rate"]) == 1.0
+                and float(summary["episodes_with_rear_traffic_rate"]) == 1.0
+            )
+        )
+    )
 
 
 def train_direct(
@@ -151,6 +211,7 @@ def train_direct(
     save_replay_buffer: bool = False,
     visualizer: TrainingVisualizer | None = None,
     validation_callback: SafetyEvalCallback | None = None,
+    progress_callback: TerminalProgressCallback | None = None,
 ) -> tuple[DQN, dict[str, Any]]:
     env = vector_env(
         scenario,
@@ -160,9 +221,18 @@ def train_direct(
         render_camera="roadside" if visualizer else "ego",
         observation_mode=observation_mode,
     )
+    training_completed = False
     try:
         if visualizer is not None:
             visualizer.set_scenario(scenario)
+        if progress_callback is not None:
+            progress_callback.set_stage(
+                level_index=1,
+                level_count=1,
+                scenario=scenario,
+                block_index=1,
+                block_count=1,
+            )
         model = load_or_build_model(
             env,
             seed=seed,
@@ -175,7 +245,11 @@ def train_direct(
             total_timesteps=total_steps,
             reset_num_timesteps=resume_model is None,
             progress_bar=False,
-            callback=combine_callbacks(visualizer, validation_callback),
+            callback=combine_callbacks(
+                visualizer,
+                validation_callback,
+                progress_callback,
+            ),
         )
         model_path = output_dir / run_name
         model.save(model_path)
@@ -193,8 +267,13 @@ def train_direct(
             report["replay_buffer"] = str(replay_path)
         if validation_callback is not None:
             report["validation"] = validation_callback.report()
+        training_completed = True
         return model, report
     finally:
+        if progress_callback is not None:
+            progress_callback.finish(
+                "training complete" if training_completed else "training interrupted"
+            )
         if visualizer is not None:
             visualizer.finish()
         env.close()
@@ -209,6 +288,8 @@ def train_curriculum(
     run_name: str,
     curriculum_levels: tuple[str, ...],
     promotion_thresholds: dict[str, float],
+    curriculum_intensities: dict[str, float] | None,
+    curriculum_level_offset: int,
     observation_mode: str,
     settings: DQNSettings,
     promotion_episodes: int,
@@ -218,24 +299,46 @@ def train_curriculum(
     replay_buffer: Path | None = None,
     save_replay_buffer: bool = False,
     visualizer: TrainingVisualizer | None = None,
+    progress_callback: TerminalProgressCallback | None = None,
+    randomize_background_traffic: bool = False,
+    maximum_safety_supervisor: bool = False,
+    require_zero_collisions: bool = False,
+    require_zero_gap_violations: bool = False,
+    require_zero_unsafe_lane_changes: bool = False,
+    require_zero_supervisor_interventions: bool = False,
+    require_zero_dangerous_interventions: bool = False,
+    max_supervisor_interventions_per_episode: float | None = None,
+    require_ahead_and_rear_traffic: bool = False,
+    continue_on_promotion_failure: bool = False,
+    train_full_level_budget: bool = False,
 ) -> tuple[DQN, dict[str, Any]]:
     model: DQN | None = None
     active_env: VecMonitor | None = None
     history: list[dict[str, Any]] = []
     total_training_steps = 0
     budget_exhausted = False
+    progress_status = "training interrupted"
 
     try:
         for level_index, scenario in enumerate(curriculum_levels):
+            absolute_level_index = curriculum_level_offset + level_index
+            traffic_intensity = (
+                curriculum_intensities.get(scenario, 1.0)
+                if curriculum_intensities
+                else 1.0
+            )
             if visualizer is not None:
                 visualizer.set_scenario(scenario)
             next_env = vector_env(
                 scenario,
                 reward_profile,
-                seed + level_index,
+                seed + absolute_level_index,
                 render_mode="rgb_array" if visualizer else None,
                 render_camera="roadside" if visualizer else "ego",
                 observation_mode=observation_mode,
+                randomize_background_traffic=randomize_background_traffic,
+                background_traffic_intensity=traffic_intensity,
+                maximum_safety_supervisor=maximum_safety_supervisor,
             )
             if model is None:
                 model = load_or_build_model(
@@ -255,16 +358,30 @@ def train_curriculum(
             attempts: list[dict[str, Any]] = []
             promoted = False
             promotion_success_rate = promotion_thresholds[scenario]
-            checkpoint = output_dir / f"{run_name}_{level_index}_{scenario}"
+            checkpoint = (
+                output_dir / f"{run_name}_{absolute_level_index}_{scenario}"
+            )
             for block in range(1, max_level_blocks + 1):
                 if total_training_steps + steps_per_level > max_total_steps:
                     budget_exhausted = True
                     break
+                if progress_callback is not None:
+                    progress_callback.set_stage(
+                        level_index=absolute_level_index + 1,
+                        level_count=curriculum_level_offset
+                        + len(curriculum_levels),
+                        scenario=scenario,
+                        block_index=block,
+                        block_count=max_level_blocks,
+                    )
                 model.learn(
                     total_timesteps=steps_per_level,
                     reset_num_timesteps=False,
                     progress_bar=False,
-                    callback=visualizer,
+                    callback=combine_callbacks(
+                        visualizer,
+                        progress_callback,
+                    ),
                 )
                 total_training_steps += steps_per_level
                 block_checkpoint = checkpoint.with_name(f"{checkpoint.name}_block{block}")
@@ -275,22 +392,48 @@ def train_curriculum(
                     scenario=scenario,
                     reward_profile=reward_profile,
                     seeds=range(
-                        20_000 + level_index * 1_000,
-                        20_000 + level_index * 1_000 + promotion_episodes,
+                        20_000 + absolute_level_index * 1_000,
+                        20_000
+                        + absolute_level_index * 1_000
+                        + promotion_episodes,
                     ),
                     observation_mode=observation_mode,
+                    randomize_background_traffic=randomize_background_traffic,
+                    background_traffic_intensity=traffic_intensity,
+                    maximum_safety_supervisor=maximum_safety_supervisor,
                 )
                 level_summary = summarize(evaluation)
-                promoted = level_summary["success_rate"] >= promotion_success_rate
+                attempt_promoted = meets_promotion_criteria(
+                    level_summary,
+                    promotion_success_rate,
+                    require_zero_collisions=require_zero_collisions,
+                    require_zero_gap_violations=require_zero_gap_violations,
+                    require_zero_unsafe_lane_changes=require_zero_unsafe_lane_changes,
+                    require_zero_supervisor_interventions=(
+                        require_zero_supervisor_interventions
+                    ),
+                    require_zero_dangerous_interventions=(
+                        require_zero_dangerous_interventions
+                    ),
+                    max_supervisor_interventions_per_episode=(
+                        max_supervisor_interventions_per_episode
+                    ),
+                    require_ahead_and_rear_traffic=(
+                        require_ahead_and_rear_traffic
+                    ),
+                )
+                promoted = promoted or attempt_promoted
                 attempts.append(
                     {
                         "block": block,
                         "checkpoint": f"{block_checkpoint}.zip",
                         "evaluation": level_summary,
                         "target_success_rate": promotion_success_rate,
+                        "traffic_stress_multiplier": traffic_intensity,
+                        "promotion_passed": attempt_promoted,
                     }
                 )
-                if promoted:
+                if attempt_promoted and not train_full_level_budget:
                     break
 
             if not attempts:
@@ -304,16 +447,40 @@ def train_curriculum(
                 attempts,
                 key=lambda attempt: (
                     -float(attempt["evaluation"]["collision_rate"]),
+                    -float(
+                        attempt["evaluation"][
+                            "following_gap_violations_per_episode"
+                        ]
+                    ),
+                    -float(
+                        attempt["evaluation"][
+                            "unsafe_lane_changes_per_episode"
+                        ]
+                    ),
+                    -float(
+                        attempt["evaluation"][
+                            "dangerous_supervisor_interventions_per_episode"
+                        ]
+                    ),
+                    -float(
+                        attempt["evaluation"]["shield_interventions_per_episode"]
+                    ),
                     float(attempt["evaluation"]["success_rate"]),
                     float(attempt["evaluation"]["average_return"]),
                 ),
             )
             history.append(
                 {
-                    "level": level_index,
+                    "level": absolute_level_index,
                     "scenario": scenario,
+                    "vehicles_count": TRAFFIC_SCENARIOS[scenario].vehicles_count,
+                    "traffic_stress_multiplier": traffic_intensity,
                     "checkpoint": f"{checkpoint}.zip",
                     "promoted": promoted,
+                    "continued_despite_failed_gate": (
+                        not promoted and continue_on_promotion_failure
+                    ),
+                    "trained_full_level_budget": train_full_level_budget,
                     "target_success_rate": promotion_success_rate,
                     "training_steps": steps_per_level * len(attempts),
                     "best_checkpoint": best_attempt["checkpoint"],
@@ -321,7 +488,13 @@ def train_curriculum(
                     "attempts": attempts,
                 }
             )
-            if not promoted:
+            if train_full_level_budget or (
+                not promoted and continue_on_promotion_failure
+            ):
+                # Carry the safest checkpoint forward while retaining the
+                # accumulated replay buffer from this level.
+                model.set_parameters(best_attempt["checkpoint"])
+            if not promoted and not continue_on_promotion_failure:
                 break
 
         assert model is not None
@@ -330,10 +503,47 @@ def train_curriculum(
         model.save(final_path)
         best_model_path = output_dir / f"{run_name}_best.zip"
         shutil.copy2(history[-1]["best_checkpoint"], best_model_path)
-        completed_all_levels = len(history) == len(curriculum_levels) and all(
+        reached_final_level = len(history) == len(curriculum_levels)
+        completed_all_levels = reached_final_level and all(
             level["promoted"] for level in history
         )
         final_evaluation = history[-1]["best_evaluation"]
+        safety_gates = {
+            "zero_collisions": require_zero_collisions,
+            "zero_following_gap_violations": require_zero_gap_violations,
+            "zero_unsafe_lane_changes": require_zero_unsafe_lane_changes,
+            "zero_supervisor_interventions": (
+                require_zero_supervisor_interventions
+            ),
+            "zero_dangerous_supervisor_interventions": (
+                require_zero_dangerous_interventions
+            ),
+            "maximum_supervisor_interventions_per_episode": (
+                max_supervisor_interventions_per_episode
+            ),
+            "requires_ahead_and_rear_traffic": (
+                require_ahead_and_rear_traffic
+            ),
+        }
+        final_gate_passed = meets_promotion_criteria(
+            final_evaluation,
+            promotion_thresholds[curriculum_levels[-1]],
+            require_zero_collisions=require_zero_collisions,
+            require_zero_gap_violations=require_zero_gap_violations,
+            require_zero_unsafe_lane_changes=require_zero_unsafe_lane_changes,
+            require_zero_supervisor_interventions=(
+                require_zero_supervisor_interventions
+            ),
+            require_zero_dangerous_interventions=(
+                require_zero_dangerous_interventions
+            ),
+            max_supervisor_interventions_per_episode=(
+                max_supervisor_interventions_per_episode
+            ),
+            require_ahead_and_rear_traffic=(
+                require_ahead_and_rear_traffic
+            ),
+        )
         report: dict[str, Any] = {
             "mode": "curriculum",
             "steps_per_level": steps_per_level,
@@ -344,11 +554,18 @@ def train_curriculum(
             "best_model": str(best_model_path),
             "resumed_from": str(resume_model) if resume_model else None,
             "completed_all_levels": completed_all_levels,
+            "reached_final_level": reached_final_level,
+            "continued_on_promotion_failure": continue_on_promotion_failure,
+            "trained_full_level_budget": train_full_level_budget,
+            "randomized_background_traffic": randomize_background_traffic,
+            "maximum_safety_supervisor": maximum_safety_supervisor,
+            "safety_promotion_gates": safety_gates,
+            "curriculum_intensities": curriculum_intensities or {},
             "target_success_rate": promotion_thresholds[curriculum_levels[-1]],
             "observed_target_achieved": completed_all_levels
-            and float(final_evaluation["success_rate"])
-            >= promotion_thresholds[curriculum_levels[-1]],
+            and final_gate_passed,
             "confidence_target_achieved": completed_all_levels
+            and final_gate_passed
             and float(final_evaluation["success_rate_wilson_95_lower"])
             >= promotion_thresholds[curriculum_levels[-1]],
             "levels": history,
@@ -357,8 +574,18 @@ def train_curriculum(
             replay_path = output_dir / f"{run_name}_replay_buffer.pkl"
             model.save_replay_buffer(replay_path)
             report["replay_buffer"] = str(replay_path)
+        if completed_all_levels:
+            progress_status = "all curriculum levels passed"
+        elif reached_final_level:
+            progress_status = "final level reached; safety gates not all passed"
+        elif budget_exhausted:
+            progress_status = "step budget reached"
+        else:
+            progress_status = "stopped at safety promotion gate"
         return model, report
     finally:
+        if progress_callback is not None:
+            progress_callback.finish(progress_status)
         if visualizer is not None:
             visualizer.finish()
         if active_env is not None:
@@ -387,9 +614,21 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--curriculum-kind",
-        choices=("flow", "legacy"),
-        default="flow",
-        help="Flow uses the same-direction 80%→95% safety curriculum.",
+        choices=("qualification", "safety", "flow", "legacy"),
+        default="safety",
+        help=(
+            "Qualification uses exact 1x–5x stages; safety includes additional "
+            "1.5x and 2.5x transitions."
+        ),
+    )
+    parser.add_argument(
+        "--start-level",
+        type=int,
+        default=1,
+        help=(
+            "One-based curriculum level to start from. Values above 1 require "
+            "--resume-model."
+        ),
     )
     parser.add_argument(
         "--steps",
@@ -416,6 +655,22 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=5_000_000,
         help="Hard cap across all curriculum levels and blocks.",
+    )
+    parser.add_argument(
+        "--continue-on-promotion-failure",
+        action="store_true",
+        help=(
+            "Continue through later curriculum levels after a failed gate. "
+            "Failures remain recorded and the run is not marked qualified."
+        ),
+    )
+    parser.add_argument(
+        "--train-full-level-budget",
+        action="store_true",
+        help=(
+            "Train every configured block at each level even after an early "
+            "promotion pass."
+        ),
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -500,6 +755,17 @@ def parse_args() -> argparse.Namespace:
         default=Path("artifacts/training"),
         help="Destination for visualization CSV and PNG files.",
     )
+    parser.add_argument(
+        "--progress-update-seconds",
+        type=float,
+        default=1.0,
+        help="Minimum time between terminal progress-bar updates.",
+    )
+    parser.add_argument(
+        "--no-progress-bar",
+        action="store_true",
+        help="Disable the terminal step, stage, elapsed-time, and ETA display.",
+    )
     return parser.parse_args()
 
 
@@ -536,29 +802,76 @@ def main() -> None:
         raise SystemExit("--gamma must be greater than 0 and at most 1.")
     if args.learning_rate <= 0:
         raise SystemExit("--learning-rate must be positive.")
+    if args.progress_update_seconds <= 0:
+        raise SystemExit("--progress-update-seconds must be positive.")
     if args.mode == "curriculum" and args.max_total_steps < args.steps_per_level:
         raise SystemExit("--max-total-steps must allow at least one curriculum block.")
     if args.resume_replay_buffer is not None and args.resume_model is None:
         raise SystemExit("--resume-replay-buffer requires --resume-model.")
 
-    curriculum_levels = (
-        FLOW_CURRICULUM_LEVELS
-        if args.curriculum_kind == "flow"
-        else LEGACY_CURRICULUM_LEVELS
-    )
-    promotion_thresholds = (
-        dict(FLOW_PROMOTION_THRESHOLDS)
-        if args.curriculum_kind == "flow"
-        else {
+    if args.curriculum_kind == "qualification":
+        curriculum_levels = QUALIFICATION_CURRICULUM_LEVELS
+        promotion_thresholds = dict(QUALIFICATION_PROMOTION_THRESHOLDS)
+        curriculum_intensities = dict(QUALIFICATION_CURRICULUM_STRESS)
+        maximum_safety_options = {
+            "randomize_background_traffic": True,
+            "maximum_safety_supervisor": True,
+            "require_zero_collisions": True,
+            "require_zero_gap_violations": True,
+            "require_zero_unsafe_lane_changes": True,
+            "require_zero_dangerous_interventions": True,
+            "max_supervisor_interventions_per_episode": 0.05,
+            "require_ahead_and_rear_traffic": True,
+        }
+    elif args.curriculum_kind == "safety":
+        curriculum_levels = SAFETY_CURRICULUM_LEVELS
+        promotion_thresholds = dict(SAFETY_PROMOTION_THRESHOLDS)
+        curriculum_intensities: dict[str, float] | None = dict(
+            SAFETY_CURRICULUM_STRESS
+        )
+        maximum_safety_options = {
+            "randomize_background_traffic": True,
+            "maximum_safety_supervisor": True,
+            "require_zero_collisions": True,
+            "require_zero_gap_violations": True,
+            "require_zero_unsafe_lane_changes": True,
+            "require_zero_dangerous_interventions": True,
+            "max_supervisor_interventions_per_episode": 0.05,
+            "require_ahead_and_rear_traffic": True,
+        }
+    elif args.curriculum_kind == "flow":
+        curriculum_levels = FLOW_CURRICULUM_LEVELS
+        promotion_thresholds = dict(FLOW_PROMOTION_THRESHOLDS)
+        curriculum_intensities = None
+        maximum_safety_options = {}
+    else:
+        curriculum_levels = LEGACY_CURRICULUM_LEVELS
+        promotion_thresholds = {
             scenario: args.promotion_success_rate
             for scenario in curriculum_levels
         }
-    )
+        curriculum_intensities = None
+        maximum_safety_options = {}
+    curriculum_level_count = len(curriculum_levels)
+    if args.mode == "direct" and args.start_level != 1:
+        raise SystemExit("--start-level is available only in curriculum mode.")
+    if args.mode == "curriculum":
+        if not 1 <= args.start_level <= curriculum_level_count:
+            raise SystemExit(
+                f"--start-level must be between 1 and {curriculum_level_count} "
+                f"for the {args.curriculum_kind} curriculum."
+            )
+        if args.start_level > 1 and args.resume_model is None:
+            raise SystemExit("--start-level above 1 requires --resume-model.")
+        curriculum_level_offset = args.start_level - 1
+        curriculum_levels = curriculum_levels[curriculum_level_offset:]
+    else:
+        curriculum_level_offset = 0
     default_run_name = (
         f"direct_{args.scenario}_{args.profile}_{args.observation_mode}_seed{args.seed}"
         if args.mode == "direct"
         else (
-            f"selfdrivev2_{args.curriculum_kind}_{args.profile}_"
+            f"selfdrivev3_{args.curriculum_kind}_{args.profile}_"
             f"{args.observation_mode}_seed{args.seed}"
         )
     )
@@ -608,6 +921,13 @@ def main() -> None:
             qualification_scenario=args.scenario,
             verbose=1,
         )
+    progress_callback = TerminalProgressCallback(
+        total_steps=(
+            args.steps if args.mode == "direct" else args.max_total_steps
+        ),
+        update_seconds=args.progress_update_seconds,
+        enabled=not args.no_progress_bar,
+    )
 
     if args.mode == "direct":
         _model, report = train_direct(
@@ -624,6 +944,7 @@ def main() -> None:
             save_replay_buffer=args.save_replay_buffer,
             visualizer=visualizer,
             validation_callback=validation_callback,
+            progress_callback=progress_callback,
         )
     else:
         _model, report = train_curriculum(
@@ -634,6 +955,8 @@ def main() -> None:
             run_name=run_name,
             curriculum_levels=curriculum_levels,
             promotion_thresholds=promotion_thresholds,
+            curriculum_intensities=curriculum_intensities,
+            curriculum_level_offset=curriculum_level_offset,
             observation_mode=args.observation_mode,
             settings=settings,
             promotion_episodes=args.promotion_episodes,
@@ -643,13 +966,28 @@ def main() -> None:
             replay_buffer=args.resume_replay_buffer,
             save_replay_buffer=args.save_replay_buffer,
             visualizer=visualizer,
+            progress_callback=progress_callback,
+            continue_on_promotion_failure=args.continue_on_promotion_failure,
+            train_full_level_budget=args.train_full_level_budget,
+            **maximum_safety_options,
         )
 
     report["run_name"] = run_name
     report["reward_profile"] = args.profile
     report["observation_mode"] = args.observation_mode
+    report["curriculum_kind"] = (
+        args.curriculum_kind if args.mode == "curriculum" else None
+    )
+    report["curriculum_start_level"] = (
+        args.start_level if args.mode == "curriculum" else None
+    )
     report["dqn_settings"] = asdict(settings)
     report["seed"] = args.seed
+    report["terminal_progress_bar"] = not args.no_progress_bar
+    report["continue_on_promotion_failure"] = (
+        args.continue_on_promotion_failure
+    )
+    report["train_full_level_budget"] = args.train_full_level_budget
     report["created_at"] = datetime.now(timezone.utc).isoformat()
     if visualizer is not None:
         report["training_visualization"] = {

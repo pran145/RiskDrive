@@ -26,6 +26,7 @@ from riskdrive.config import (  # noqa: E402
 from riskdrive.evaluation import run_episode  # noqa: E402
 
 MAX_SIMULATION_SEED = 2**32 - 1
+DEFAULT_TRAFFIC_STRESS_MULTIPLIER = 5.0
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -277,10 +278,29 @@ with st.sidebar:
         key="riskdrive_seed",
     )
     frame_delay = st.slider("Replay delay", 0.0, 0.15, 0.03, 0.01)
+    traffic_intensity = st.slider(
+        "Overload traffic stress",
+        min_value=3.0,
+        max_value=5.0,
+        value=DEFAULT_TRAFFIC_STRESS_MULTIPLIER,
+        step=0.5,
+        help=(
+            "Every setting uses at least 50 cars. Higher values increase "
+            "lane-change pressure and braking frequency, force, and duration."
+        ),
+    )
+    st.warning(
+        f"{traffic_intensity:.1f}× OVERLOAD MODE: every seed runs with at least "
+        "50 surrounding cars and extreme randomized traffic."
+    )
     safety_shield = st.checkbox(
-        "Emergency braking guard",
+        "Maximum-safety supervisor",
         value=True,
-        help="May replace a dangerous non-lane action with braking.",
+        disabled=True,
+        help=(
+            "Always enabled: early following control, emergency braking, and "
+            "request-only lane-change checks."
+        ),
     )
     st.markdown(
         """
@@ -298,7 +318,7 @@ with st.sidebar:
         profile_name = st.selectbox(
             "Reward profile",
             profile_names,
-            index=profile_names.index("safety_v2"),
+            index=profile_names.index("flow_safe_max"),
         )
         defaults = REWARD_PROFILES[profile_name]
         reward_weights = RewardWeights(
@@ -311,15 +331,15 @@ with st.sidebar:
                 "Safe-overtake reward", 0.0, 1.0, defaults.safe_overtake, 0.01
             ),
             collision=st.slider(
-                "Collision penalty", 0.0, 60.0, defaults.collision, 0.5
+                "Collision penalty", 0.0, 200.0, defaults.collision, 0.5
             ),
             near_collision=st.slider(
-                "Near-collision penalty", 0.0, 3.0, defaults.near_collision, 0.05
+                "Near-collision penalty", 0.0, 5.0, defaults.near_collision, 0.05
             ),
             unsafe_lane_change=st.slider(
                 "Unsafe lane-change penalty",
                 0.0,
-                3.0,
+                10.0,
                 defaults.unsafe_lane_change,
                 0.05,
             ),
@@ -329,10 +349,17 @@ with st.sidebar:
             overspeed=st.slider(
                 "Overspeed penalty", 0.0, 1.0, defaults.overspeed, 0.01
             ),
+            supervisor_intervention=st.slider(
+                "Safety-supervisor intervention penalty",
+                0.0,
+                6.0,
+                defaults.supervisor_intervention,
+                0.05,
+            ),
             completion_bonus=st.slider(
                 "Safe-completion bonus",
                 0.0,
-                40.0,
+                60.0,
                 defaults.completion_bonus,
                 0.5,
             ),
@@ -354,7 +381,10 @@ telemetry_columns = st.columns(4)
 telemetry_columns[0].metric("AI model", agent_name.removesuffix(".zip"))
 telemetry_columns[1].metric("Scenario", scenario_name.replace("_", " ").title())
 telemetry_columns[2].metric("Lane policy", "Request-only / last resort")
-telemetry_columns[3].metric("Traffic direction", "Forward only")
+telemetry_columns[3].metric(
+    "Traffic stress",
+    f"{traffic_intensity:.1f}× / 50+ cars",
+)
 
 st.write("")
 simulation_column, metrics_column = st.columns([2.45, 1], gap="large")
@@ -362,7 +392,9 @@ frame_slot = simulation_column.empty()
 progress_slot = simulation_column.empty()
 
 if run:
-    scenario = TRAFFIC_SCENARIOS[scenario_name]
+    scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
+        duration_seconds=60
+    )
     if agent_name == "Rule-based baseline":
         policy = RuleBasedPolicy(target_speed_mps=scenario.target_speed_mps)
     else:
@@ -378,6 +410,10 @@ if run:
             render_camera="roadside",
             observation_mode="auto",
             safety_shield=safety_shield,
+            randomize_background_traffic=True,
+            background_traffic_intensity=float(traffic_intensity),
+            background_vehicle_overload=True,
+            maximum_safety_supervisor=True,
             necessary_lane_changes_only=True,
             smooth_following=True,
         )
@@ -394,8 +430,18 @@ if run:
 
     metrics = result.metrics
     with metrics_column:
-        outcome = "DRIVE COMPLETE" if metrics["success"] else "COLLISION"
-        outcome_color = "#35d07f" if metrics["success"] else "#ff5c5c"
+        if metrics["collision"]:
+            outcome = "COLLISION"
+            outcome_color = "#ff5c5c"
+        elif metrics["following_gap_violations"] > 0:
+            outcome = "SAFETY LIMIT REACHED"
+            outcome_color = "#ffb347"
+        elif not metrics["success"]:
+            outcome = "PERFORMANCE LIMIT REACHED"
+            outcome_color = "#ffb347"
+        else:
+            outcome = "DRIVE COMPLETE"
+            outcome_color = "#35d07f"
         st.markdown(
             f"""
             <div class="guard-card" style="border-color:{outcome_color};">
@@ -406,9 +452,32 @@ if run:
             unsafe_allow_html=True,
         )
         st.metric("Average speed", f'{metrics["average_speed_mps"]:.1f} m/s')
+        st.metric(
+            "Traffic-limited time",
+            f'{metrics["traffic_limited_fraction"]:.0%}',
+        )
+        st.metric(
+            "Open-road speed compliance",
+            f'{metrics["speed_opportunity_compliance"]:.0%}',
+        )
+        st.metric("Avoidable slow steps", metrics["avoidable_slow_steps"])
+        st.metric(
+            "Initial traffic ahead",
+            metrics["initial_background_vehicles_ahead"],
+        )
+        st.metric(
+            "Initial traffic behind",
+            metrics["initial_background_vehicles_behind"],
+        )
+        st.metric(
+            "Rear catch-up cars",
+            metrics["initial_rear_catchup_vehicles"],
+        )
         st.metric("Near-collisions", metrics["near_collisions"])
         st.metric("Lane changes", metrics["lane_changes"])
         st.metric("Hard brakes", metrics["hard_brakes"])
+        st.metric("Traffic lane changes", metrics["background_lane_changes"])
+        st.metric("Traffic hard brakes", metrics["background_hard_brakes"])
         st.metric(
             "Closest bumper gap",
             f'{metrics["minimum_following_gap_m"]:.1f} m',
@@ -417,9 +486,17 @@ if run:
             "Sub-1-car gap events",
             metrics["following_gap_violations"],
         )
-        st.metric("Guard interventions", metrics["shield_interventions"])
+        st.metric(
+            "Dangerous guard rescues",
+            metrics["dangerous_supervisor_interventions"],
+        )
+        st.metric(
+            "Routine guard corrections",
+            metrics["routine_supervisor_interventions"],
+        )
         st.caption(
-            "A guard intervention means the runtime rejected or replaced a requested action."
+            "Dangerous rescues prevent an imminent unsafe action; routine corrections "
+            "enforce flow, following distance, and last-resort lane changes."
         )
     with st.expander("Episode telemetry"):
         st.dataframe(pd.DataFrame([result.flat()]), width="stretch")
@@ -447,9 +524,14 @@ else:
             unsafe_allow_html=True,
         )
         st.metric("Following target", "7.5 m / 1.5 cars")
-        st.metric("Minimum buffer", "5 m / 1 car")
-        st.metric("Braking response", "≤ 15 m or TTC ≤ 4 s")
+        st.metric("Emergency buffer", "5 m / 1 car")
+        st.metric("Braking response", "≤ 20 m or TTC ≤ 6 s")
+        st.metric("Low-speed policy", "Allowed when all safe options are blocked")
         st.metric("Lane changes", "AI request + last resort")
+        st.metric(
+            "Traffic behavior",
+            f"{traffic_intensity:.1f}× stress • 50+ cars",
+        )
     if not model_files:
         metrics_column.warning(
             "No trained .zip models found yet. The rule-based baseline is ready to run."

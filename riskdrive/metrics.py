@@ -30,7 +30,18 @@ class EpisodeMetrics:
     hard_brakes: int = 0
     minimum_following_gap_m: float = 100.0
     following_gap_violations: int = 0
+    background_lane_changes: int = 0
+    background_hard_brakes: int = 0
     shield_interventions: int = 0
+    dangerous_supervisor_interventions: int = 0
+    routine_supervisor_interventions: int = 0
+    initial_background_vehicles_ahead: int = 0
+    initial_background_vehicles_behind: int = 0
+    initial_rear_catchup_vehicles: int = 0
+    traffic_limited_steps: int = 0
+    speed_opportunity_steps: int = 0
+    speed_opportunity_met_steps: int = 0
+    avoidable_slow_steps: int = 0
     collision: bool = False
 
     def to_dict(
@@ -39,10 +50,37 @@ class EpisodeMetrics:
         *,
         horizon_completed: bool,
         minimum_success_speed_mps: float = 0.0,
+        minimum_speed_opportunity_compliance: float = 0.90,
     ) -> dict[str, Any]:
         duration = self.steps / policy_frequency if policy_frequency else 0.0
         average_speed = self.speed_sum / max(self.steps, 1)
-        speed_requirement_met = average_speed >= minimum_success_speed_mps
+        traffic_limited_fraction = self.traffic_limited_steps / max(self.steps, 1)
+        if self.speed_opportunity_steps:
+            speed_opportunity_compliance = (
+                self.speed_opportunity_met_steps / self.speed_opportunity_steps
+            )
+            speed_requirement_met = (
+                minimum_success_speed_mps <= 0
+                or speed_opportunity_compliance
+                >= minimum_speed_opportunity_compliance
+            )
+        else:
+            # Preserve sensible behavior for callers that construct metrics
+            # without per-step traffic-opportunity telemetry.
+            speed_opportunity_compliance = (
+                1.0
+                if minimum_success_speed_mps <= 0
+                or (
+                    self.steps > 0
+                    and self.traffic_limited_steps == self.steps
+                )
+                else float(average_speed >= minimum_success_speed_mps)
+            )
+            speed_requirement_met = (
+                minimum_success_speed_mps <= 0
+                or self.traffic_limited_steps == self.steps
+                or average_speed >= minimum_success_speed_mps
+            )
         return {
             "return": self.return_value,
             "steps": self.steps,
@@ -54,11 +92,46 @@ class EpisodeMetrics:
             "hard_brakes": self.hard_brakes,
             "minimum_following_gap_m": self.minimum_following_gap_m,
             "following_gap_violations": self.following_gap_violations,
+            "background_lane_changes": self.background_lane_changes,
+            "background_hard_brakes": self.background_hard_brakes,
             "shield_interventions": self.shield_interventions,
+            "dangerous_supervisor_interventions": (
+                self.dangerous_supervisor_interventions
+            ),
+            "routine_supervisor_interventions": (
+                self.routine_supervisor_interventions
+            ),
+            "initial_background_vehicles_ahead": (
+                self.initial_background_vehicles_ahead
+            ),
+            "initial_background_vehicles_behind": (
+                self.initial_background_vehicles_behind
+            ),
+            "initial_rear_catchup_vehicles": (
+                self.initial_rear_catchup_vehicles
+            ),
+            "initial_ahead_traffic_present": (
+                self.initial_background_vehicles_ahead > 0
+            ),
+            "initial_rear_traffic_present": (
+                self.initial_background_vehicles_behind > 0
+            ),
+            "traffic_limited_steps": self.traffic_limited_steps,
+            "traffic_limited_fraction": traffic_limited_fraction,
+            "speed_opportunity_steps": self.speed_opportunity_steps,
+            "speed_opportunity_met_steps": self.speed_opportunity_met_steps,
+            "speed_opportunity_compliance": speed_opportunity_compliance,
+            "minimum_speed_opportunity_compliance": (
+                minimum_speed_opportunity_compliance
+            ),
+            "avoidable_slow_steps": self.avoidable_slow_steps,
             "collision": self.collision,
             "horizon_completed": horizon_completed,
             "speed_requirement_met": speed_requirement_met,
             "success": horizon_completed
+            and not self.collision
+            and speed_requirement_met,
+            "flow_adjusted_success": horizon_completed
             and not self.collision
             and speed_requirement_met,
         }

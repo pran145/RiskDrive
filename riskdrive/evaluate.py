@@ -38,6 +38,25 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Evaluate with runtime emergency-braking and lane-change guards.",
     )
+    parser.add_argument(
+        "--maximum-safety-supervisor",
+        action="store_true",
+        help=(
+            "Evaluate with the strongest following, emergency-braking, and "
+            "request-only lane-change protections."
+        ),
+    )
+    parser.add_argument(
+        "--randomize-background-traffic",
+        action="store_true",
+        help="Enable seeded lane-change and hard-brake events in surrounding traffic.",
+    )
+    parser.add_argument(
+        "--background-traffic-intensity",
+        type=float,
+        default=1.0,
+        help="Randomized traffic stress multiplier from 0.5 to 5.0.",
+    )
     parser.add_argument("--target-success-rate", type=float, default=0.95)
     parser.add_argument(
         "--output",
@@ -54,6 +73,8 @@ def main() -> None:
         raise SystemExit("--episodes must be at least 1")
     if not 0 <= args.target_success_rate <= 1:
         raise SystemExit("--target-success-rate must be between 0 and 1")
+    if not 0.5 <= args.background_traffic_intensity <= 5.0:
+        raise SystemExit("--background-traffic-intensity must be between 0.5 and 5.0")
     if args.agent == "model":
         if args.model is None:
             raise SystemExit("--model is required when --agent=model")
@@ -70,6 +91,9 @@ def main() -> None:
         seeds=seeds,
         observation_mode=args.observation_mode,
         safety_shield=args.safety_shield,
+        randomize_background_traffic=args.randomize_background_traffic,
+        background_traffic_intensity=args.background_traffic_intensity,
+        maximum_safety_supervisor=args.maximum_safety_supervisor,
     )
     summary = summarize(results)
     qualification = {
@@ -86,6 +110,9 @@ def main() -> None:
         "seed_start": args.seed_start,
         "observation_mode": args.observation_mode,
         "safety_shield": args.safety_shield,
+        "maximum_safety_supervisor": args.maximum_safety_supervisor,
+        "randomize_background_traffic": args.randomize_background_traffic,
+        "background_traffic_intensity": args.background_traffic_intensity,
         "qualification": qualification,
     }
     csv_path, json_path = save_results(results, args.output, metadata=metadata)
