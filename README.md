@@ -549,15 +549,36 @@ Use **Random test** to select one of the same-direction scenarios plus a random
 seed from the complete 32-bit simulation range (`0`–`4,294,967,295`) and start
 the replay immediately.
 
-Dashboard replays enable the maximum-safety supervisor with request-only,
-last-resort lane control. The runtime
-never initiates a pass by itself. It considers a lane change only when the AI
-explicitly requests `LANE_LEFT` or `LANE_RIGHT`, the current lane is blocked
-within 18 m, the destination has at least 30 m of front clearance and 25 m of
-rear clearance, time-to-collision margins are at least 6 seconds, and the new
-lane offers a clear advantage. It then permits one requested safe return to the
-original lane. A 2.4-second cooldown prevents weaving without forcing the
-vehicle to stay in one lane for the full episode. Dangerous rescues and
+The **Lane-change strategy** dropdown provides three driving styles:
+
+- **Last resort** keeps the existing conservative behavior and passes only
+  when the current lane is genuinely blocked.
+- **Fastest safe route** checks both adjacent lanes when traffic is within
+  30 m and requests the lane with the largest safe forward gap instead of
+  immediately slowing behind the lead car.
+- **Manual lane request** shows **Left**, **Keep**, and **Right** buttons.
+  Start the interactive drive once, then use the buttons to advance that same
+  continuously running simulation. The live view renders at 15 FPS while the
+  trained policy still makes decisions at its original 5 Hz. **Left** and
+  **Right** request one safe lane change; **Keep** continues without accepting
+  an AI lane-change request.
+
+All three modes retain the 30 m target-front gap, 25 m target-rear gap,
+six-second front/rear TTC limits, road-edge protection, and lane-change
+cooldown. Manual control can override the “current lane must be blocked” rule,
+but it cannot override a failed safety check.
+At the edge of the road, the dashboard reports `cannot go further` without
+advancing or resetting the test. If the adjacent lane fails the clearance or
+TTC check, it reports `Not safe lane change` and keeps the car in its lane.
+
+Dashboard replays always enable the maximum-safety supervisor. In
+**Last resort** mode, a pass requires an AI lane request, a blocked current
+lane, safe destination gaps, and a clear advantage; one safe return to the
+original lane is then permitted. **Fastest safe route** may issue that request
+at a 30 m blockage and can continue choosing better adjacent lanes after the
+cooldown. **Manual lane request** uses the user's selected direction without
+requiring a blockage. A 2.4-second cooldown prevents weaving in every mode,
+and none can bypass destination gap or TTC checks. Dangerous rescues and
 routine corrections are displayed separately so the filtered demo is not
 confused with raw-policy performance; the reported 92.8% final test remains
 an unshielded result.
@@ -569,13 +590,14 @@ increments are 0.8 m/s with a gentler positive-acceleration gain, keeping
 ordinary acceleration and braking smooth without making acceleration
 unnecessarily sluggish. The stronger brake path activates only below the 5 m
 buffer or under a dangerous time-to-collision condition.
-When the lead vehicle is slower, smooth following remains the default; a pass
-can happen only as a last resort after the AI requests it and the lane guard
-confirms that the destination lane is safe.
+When the lead vehicle is slower, smooth following remains the fallback when no
+safe pass exists. Passing behavior follows the selected strategy, but the lane
+guard must always confirm that the destination lane is safe.
 On an open road, the supervisor rejects an unnecessary `SLOWER` action and
 gradually recovers speed if the ego falls below the minimum flow speed. It
-never initiates a lane change: the AI or dashboard user must request one, and
-the request must still be necessary and pass every lane-safety check.
+The last-resort AI, fastest-route adapter, or dashboard user may request a lane
+change according to the selected mode, and every request must still pass the
+lane-safety checks.
 If a fast-closing vehicle creates a critical rear gap or rear
 time-to-collision threat, the supervisor temporarily removes the gentle
 acceleration gain and requests forward escape acceleration—but only when at

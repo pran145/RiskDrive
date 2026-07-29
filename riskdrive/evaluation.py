@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from riskdrive.agents import DrivingPolicy, SB3Policy
+from riskdrive.agents import DrivingPolicy
 from riskdrive.config import RewardWeights, TrafficScenario
 from riskdrive.environment import make_env
 
@@ -44,13 +44,12 @@ def run_episode(
     maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
+    lane_change_strategy: str = "last_resort",
 ) -> tuple[EpisodeResult, list[np.ndarray]]:
     """Run exactly one episode and return metrics plus optional RGB frames."""
 
     resolved_observation_mode = (
-        policy.observation_mode
-        if observation_mode == "auto" and isinstance(policy, SB3Policy)
-        else "kinematics"
+        str(getattr(policy, "observation_mode", "kinematics"))
         if observation_mode == "auto"
         else observation_mode
     )
@@ -67,6 +66,7 @@ def run_episode(
         maximum_safety_supervisor=maximum_safety_supervisor,
         necessary_lane_changes_only=necessary_lane_changes_only,
         smooth_following=smooth_following,
+        lane_change_strategy=lane_change_strategy,
     )
     scenario_name = scenario if isinstance(scenario, str) else scenario.name
     frames: list[np.ndarray] = []
@@ -103,6 +103,7 @@ def evaluate_policy(
     maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
+    lane_change_strategy: str = "last_resort",
 ) -> list[EpisodeResult]:
     return [
         run_episode(
@@ -118,6 +119,7 @@ def evaluate_policy(
             maximum_safety_supervisor=maximum_safety_supervisor,
             necessary_lane_changes_only=necessary_lane_changes_only,
             smooth_following=smooth_following,
+            lane_change_strategy=lane_change_strategy,
         )[0]
         for seed in seeds
     ]

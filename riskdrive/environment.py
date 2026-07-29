@@ -8,6 +8,7 @@ import gymnasium as gym
 import highway_env  # noqa: F401  # Import registers HighwayEnv environments.
 import numpy as np
 
+from riskdrive.agents import LANE_CHANGE_STRATEGIES
 from riskdrive.config import (
     LANE_SAFETY_OBSERVATION_SIZE,
     OBSERVATION_MODES,
@@ -92,6 +93,7 @@ class RiskDriveWrapper(gym.Wrapper):
         surround_ego_with_traffic: bool = False,
         initial_rear_gap_m: float = 30.0,
         rear_vehicle_spacing_m: float = 25.0,
+        lane_change_strategy: str = "last_resort",
     ) -> None:
         super().__init__(env)
         self.reward_weights = reward_weights
@@ -147,6 +149,11 @@ class RiskDriveWrapper(gym.Wrapper):
         self.surround_ego_with_traffic = surround_ego_with_traffic
         self.initial_rear_gap_m = initial_rear_gap_m
         self.rear_vehicle_spacing_m = rear_vehicle_spacing_m
+        if lane_change_strategy not in LANE_CHANGE_STRATEGIES:
+            raise ValueError(
+                f"lane_change_strategy must be one of {LANE_CHANGE_STRATEGIES}"
+            )
+        self.lane_change_strategy = lane_change_strategy
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane: int | None = None
         self.episode_metrics = EpisodeMetrics()
@@ -506,6 +513,15 @@ class RiskDriveWrapper(gym.Wrapper):
             self._lane_change_cooldown_remaining = self.lane_change_cooldown_steps
             return action, None
 
+        if self.lane_change_strategy == "manual":
+            if not target_is_safe:
+                return actions["IDLE"], "lane_change_target_unsafe"
+            self._lane_change_return_lane = None
+            self._lane_change_cooldown_remaining = (
+                self.lane_change_cooldown_steps
+            )
+            return action, None
+
         current_ahead, _current_behind, current_front_ttc, _current_rear_ttc = (
             self._lane_safety(lane)
         )
@@ -515,13 +531,11 @@ class RiskDriveWrapper(gym.Wrapper):
             and lead_speed <= self.target_speed_mps - self.slow_lead_margin_mps
             and lead_speed < float(self.highway.vehicle.speed) - 0.5
         )
-        lane_is_blocked = (
-            current_ahead <= self.lane_change_need_gap_m
-            and (
-                current_front_ttc <= self.lane_change_need_ttc_s
-                or current_ahead <= self.near_gap_m * 1.5
-                or slower_lead
-            )
+        lane_is_blocked = current_ahead <= self.lane_change_need_gap_m and (
+            self.lane_change_strategy == "fastest_safe_route"
+            or current_front_ttc <= self.lane_change_need_ttc_s
+            or current_ahead <= self.near_gap_m * 1.5
+            or slower_lead
         )
         if not lane_is_blocked:
             return actions["IDLE"], "lane_change_not_necessary"
@@ -531,7 +545,11 @@ class RiskDriveWrapper(gym.Wrapper):
         if ahead < current_ahead + self.lane_change_advantage_m:
             return actions["SLOWER"], "lane_change_no_clear_advantage"
 
-        self._lane_change_return_lane = lane
+        self._lane_change_return_lane = (
+            lane
+            if self.lane_change_strategy == "last_resort"
+            else None
+        )
         self._lane_change_cooldown_remaining = self.lane_change_cooldown_steps
         return action, None
 
@@ -879,6 +897,7 @@ class RiskDriveWrapper(gym.Wrapper):
             "disciplined": self.necessary_lane_changes_only,
             "cooldown_remaining": self._lane_change_cooldown_remaining,
             "return_lane": self._lane_change_return_lane,
+            "strategy": self.lane_change_strategy,
         }
         info["following_controller"] = {
             "enabled": self.smooth_following,
@@ -1010,6 +1029,8 @@ def make_env(
     maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
+    lane_change_strategy: str = "last_resort",
+    policy_frequency_hz: int | None = None,
 ) -> gym.Env:
     """Create an unseeded environment; pass the seed to ``env.reset``."""
 
@@ -1024,6 +1045,17 @@ def make_env(
     if observation_mode not in OBSERVATION_MODES:
         raise ValueError(f"observation_mode must be one of {OBSERVATION_MODES}")
     config = highway_config(scenario_config)
+    if policy_frequency_hz is not None:
+        simulation_frequency = int(config["simulation_frequency"])
+        if (
+            policy_frequency_hz < 1
+            or simulation_frequency % policy_frequency_hz != 0
+        ):
+            raise ValueError(
+                "policy_frequency_hz must be a positive divisor of "
+                f"simulation_frequency ({simulation_frequency})"
+            )
+        config["policy_frequency"] = policy_frequency_hz
     if background_vehicle_overload:
         config["vehicles_count"] = max(
             int(config["vehicles_count"]),
@@ -1080,7 +1112,6 @@ def make_env(
         following_target_gap_m=7.5,
         following_minimum_gap_m=5.0,
         following_response_ttc_s=6.0 if maximum_safety_supervisor else 4.0,
-        lane_change_need_gap_m=18.0 if maximum_safety_supervisor else 20.0,
         lane_change_front_clearance_m=30.0
         if maximum_safety_supervisor
         else 25.0,
@@ -1090,6 +1121,9 @@ def make_env(
         lane_change_target_ttc_s=6.0
         if maximum_safety_supervisor
         else 4.0,
+        lane_change_need_gap_m=30.0
+        if lane_change_strategy == "fastest_safe_route"
+        else (18.0 if maximum_safety_supervisor else 20.0),
         gentle_acceleration_gain=1.0,
         target_speed_step_mps=0.8,
         rear_escape_acceleration_gain=1.0 / 0.6,
@@ -1098,6 +1132,7 @@ def make_env(
         ),
         initial_rear_gap_m=30.0,
         rear_vehicle_spacing_m=25.0,
+        lane_change_strategy=lane_change_strategy,
     )
     if observation_mode == "lane_safety":
         return LaneSafetyObservationWrapper(wrapped)

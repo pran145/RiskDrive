@@ -17,16 +17,25 @@ if str(PROJECT_ROOT) not in sys.path:
 if sys.platform == "darwin":
     os.environ.setdefault("SDL_VIDEODRIVER", "offscreen")
 
-from riskdrive.agents import RuleBasedPolicy, SB3Policy  # noqa: E402
+from riskdrive.agents import (  # noqa: E402
+    LaneStrategyPolicy,
+    RuleBasedPolicy,
+    SB3Policy,
+)
 from riskdrive.config import (  # noqa: E402
     REWARD_PROFILES,
     TRAFFIC_SCENARIOS,
     RewardWeights,
 )
-from riskdrive.evaluation import run_episode  # noqa: E402
+from riskdrive.environment import make_env  # noqa: E402
+from riskdrive.evaluation import EpisodeResult, run_episode  # noqa: E402
+from riskdrive.interactive import ManualDriveSession  # noqa: E402
 
 MAX_SIMULATION_SEED = 2**32 - 1
 DEFAULT_TRAFFIC_STRESS_MULTIPLIER = 5.0
+LIVE_RENDER_FPS = 15
+TRAINED_POLICY_FPS = 5
+LIVE_FRAME_INTERVAL_SECONDS = 1.0 / LIVE_RENDER_FPS
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -228,6 +237,7 @@ models_dir = PROJECT_ROOT / "artifacts" / "models"
 model_files = sorted(models_dir.glob("*.zip"))
 agent_options = ["Rule-based baseline", *[path.name for path in model_files]]
 preferred_agents = (
+    "selfdrivev5_final_accel_best.zip",
     "selfdrivev2_seed45_best.zip",
     "selfdrivev2_seed45.zip",
     "direct_same_direction_flow_balanced.zip",
@@ -245,6 +255,7 @@ if "riskdrive_scenario" not in st.session_state:
     st.session_state["riskdrive_scenario"] = "flow_challenge"
 if "riskdrive_seed" not in st.session_state:
     st.session_state["riskdrive_seed"] = 50_002
+manual_controls_slot = None
 
 with st.sidebar:
     st.markdown('<div class="sidebar-brand">RiskDrive</div>', unsafe_allow_html=True)
@@ -302,11 +313,33 @@ with st.sidebar:
             "request-only lane-change checks."
         ),
     )
+    lane_strategy_labels = {
+        "Last resort": "last_resort",
+        "Fastest safe route": "fastest_safe_route",
+        "Manual lane request": "manual",
+    }
+    lane_strategy_label = st.selectbox(
+        "Lane-change strategy",
+        list(lane_strategy_labels),
+        help=(
+            "Last resort minimizes lane changes. Fastest safe route actively "
+            "passes blocked traffic. Manual gives you live lane buttons."
+        ),
+    )
+    lane_change_strategy = lane_strategy_labels[lane_strategy_label]
+    if lane_change_strategy == "manual":
+        st.caption("Start the drive, then control the live session below.")
+        manual_controls_slot = st.empty()
+    lane_guard_description = {
+        "last_resort": "Pass only when blocked",
+        "fastest_safe_route": "Choose the fastest safe lane",
+        "manual": "Live Left / Keep / Right control",
+    }[lane_change_strategy]
     st.markdown(
-        """
+        f"""
         <div class="guard-card">
-          <div class="guard-label">DISCIPLINED LANE CONTROL</div>
-          <div class="guard-value">Pass only when blocked</div>
+          <div class="guard-label">LANE CONTROL</div>
+          <div class="guard-value">{lane_guard_description}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -364,8 +397,13 @@ with st.sidebar:
                 0.5,
             ),
         )
+    start_button_label = (
+        "Start interactive drive"
+        if lane_change_strategy == "manual"
+        else "Start autonomy replay"
+    )
     manual_run = st.button(
-        "Start autonomy replay",
+        start_button_label,
         type="primary",
         use_container_width=True,
     )
@@ -380,7 +418,7 @@ if random_test:
 telemetry_columns = st.columns(4)
 telemetry_columns[0].metric("AI model", agent_name.removesuffix(".zip"))
 telemetry_columns[1].metric("Scenario", scenario_name.replace("_", " ").title())
-telemetry_columns[2].metric("Lane policy", "Request-only / last resort")
+telemetry_columns[2].metric("Lane policy", lane_strategy_label)
 telemetry_columns[3].metric(
     "Traffic stress",
     f"{traffic_intensity:.1f}× / 50+ cars",
@@ -391,14 +429,134 @@ simulation_column, metrics_column = st.columns([2.45, 1], gap="large")
 frame_slot = simulation_column.empty()
 progress_slot = simulation_column.empty()
 
-if run:
-    scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
-        duration_seconds=60
+scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
+    duration_seconds=60
+)
+result: EpisodeResult | None = None
+manual_session: ManualDriveSession | None = None
+if lane_change_strategy == "manual":
+    if run:
+        previous_session = st.session_state.get("riskdrive_manual_session")
+        if isinstance(previous_session, ManualDriveSession):
+            previous_session.close()
+        if agent_name == "Rule-based baseline":
+            base_policy = RuleBasedPolicy(
+                target_speed_mps=scenario.target_speed_mps
+            )
+        else:
+            base_policy = SB3Policy.load(models_dir / agent_name)
+        observation_mode = str(
+            getattr(base_policy, "observation_mode", "kinematics")
+        )
+        manual_env = make_env(
+            scenario,
+            reward_weights,
+            render_mode="rgb_array",
+            render_camera="roadside",
+            observation_mode=observation_mode,
+            safety_shield=safety_shield,
+            randomize_background_traffic=True,
+            background_traffic_intensity=float(traffic_intensity),
+            background_vehicle_overload=True,
+            maximum_safety_supervisor=True,
+            necessary_lane_changes_only=True,
+            smooth_following=True,
+            lane_change_strategy="manual",
+            policy_frequency_hz=LIVE_RENDER_FPS,
+        )
+        observation, reset_info = manual_env.reset(seed=int(seed))
+        st.session_state["riskdrive_manual_session"] = ManualDriveSession(
+            env=manual_env,
+            policy=base_policy,
+            observation=observation,
+            reset_info=reset_info,
+            model_decision_interval=LIVE_RENDER_FPS // TRAINED_POLICY_FPS,
+        )
+        st.session_state.pop("riskdrive_pending_manual_command", None)
+
+    saved_session = st.session_state.get("riskdrive_manual_session")
+    if isinstance(saved_session, ManualDriveSession):
+        manual_session = saved_session
+
+    @st.fragment
+    def render_manual_controls() -> None:
+        if manual_controls_slot is None:
+            return
+        with manual_controls_slot.container():
+            left_button, keep_button, right_button = st.columns(3)
+            if left_button.button("← Left", key="manual_lane_left"):
+                st.session_state["riskdrive_pending_manual_command"] = "left"
+            if keep_button.button("Keep", key="manual_lane_keep"):
+                st.session_state["riskdrive_pending_manual_command"] = "keep"
+            if right_button.button("Right →", key="manual_lane_right"):
+                st.session_state["riskdrive_pending_manual_command"] = "right"
+
+    render_manual_controls()
+
+    live_refresh_interval = (
+        LIVE_FRAME_INTERVAL_SECONDS
+        if manual_session is not None and not manual_session.finished
+        else None
     )
+
+    @st.fragment(run_every=live_refresh_interval)
+    def render_live_manual_drive() -> None:
+        live_session = st.session_state.get("riskdrive_manual_session")
+        pending_command = st.session_state.pop(
+            "riskdrive_pending_manual_command",
+            None,
+        )
+        if not isinstance(live_session, ManualDriveSession):
+            if pending_command is not None:
+                progress_slot.warning("Start the manual drive first")
+            return
+
+        was_finished = live_session.finished
+        if pending_command is not None:
+            live_session.command(str(pending_command))
+        elif not live_session.finished:
+            live_session.tick()
+        frame_slot.image(
+            live_session.frame,
+            channels="RGB",
+            width="stretch",
+        )
+        if live_session.status in {
+            "cannot go further",
+            "Not safe lane change",
+        }:
+            progress_slot.warning(live_session.status)
+        else:
+            progress_slot.info(
+                f"{live_session.status} • {LIVE_RENDER_FPS} FPS live view"
+            )
+        if not was_finished and live_session.finished:
+            st.rerun()
+
+    render_live_manual_drive()
+
+    if manual_session is not None:
+        result = EpisodeResult(
+            seed=int(seed),
+            scenario=scenario.name,
+            metrics=manual_session.metrics(),
+        )
+elif run:
+    previous_session = st.session_state.pop(
+        "riskdrive_manual_session",
+        None,
+    )
+    if isinstance(previous_session, ManualDriveSession):
+        previous_session.close()
     if agent_name == "Rule-based baseline":
-        policy = RuleBasedPolicy(target_speed_mps=scenario.target_speed_mps)
+        base_policy = RuleBasedPolicy(target_speed_mps=scenario.target_speed_mps)
     else:
-        policy = SB3Policy.load(models_dir / agent_name)
+        base_policy = SB3Policy.load(models_dir / agent_name)
+    policy = LaneStrategyPolicy(
+        base_policy,
+        strategy=lane_change_strategy,
+        manual_direction="keep",
+    )
 
     with st.spinner("Simulating episode…"):
         result, frames = run_episode(
@@ -416,6 +574,7 @@ if run:
             maximum_safety_supervisor=True,
             necessary_lane_changes_only=True,
             smooth_following=True,
+            lane_change_strategy=lane_change_strategy,
         )
 
     for index, frame in enumerate(frames):
@@ -428,9 +587,13 @@ if run:
             time.sleep(frame_delay)
     progress_slot.empty()
 
+if result is not None:
     metrics = result.metrics
     with metrics_column:
-        if metrics["collision"]:
+        if manual_session is not None and not manual_session.finished:
+            outcome = manual_session.status.upper()
+            outcome_color = "#3d8dff"
+        elif metrics["collision"]:
             outcome = "COLLISION"
             outcome_color = "#ff5c5c"
         elif metrics["following_gap_violations"] > 0:
@@ -496,7 +659,7 @@ if run:
         )
         st.caption(
             "Dangerous rescues prevent an imminent unsafe action; routine corrections "
-            "enforce flow, following distance, and last-resort lane changes."
+            "enforce flow, following distance, and the selected lane strategy."
         )
     with st.expander("Episode telemetry"):
         st.dataframe(pd.DataFrame([result.flat()]), width="stretch")
@@ -527,7 +690,7 @@ else:
         st.metric("Emergency buffer", "5 m / 1 car")
         st.metric("Braking response", "≤ 20 m or TTC ≤ 6 s")
         st.metric("Low-speed policy", "Allowed when all safe options are blocked")
-        st.metric("Lane changes", "AI request + last resort")
+        st.metric("Lane changes", lane_guard_description)
         st.metric(
             "Traffic behavior",
             f"{traffic_intensity:.1f}× stress • 50+ cars",

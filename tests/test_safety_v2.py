@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from riskdrive.agents import SB3Policy
+from riskdrive.agents import LaneStrategyPolicy, SB3Policy
 from riskdrive.checkpointing import SafetyEvalCallback
 from riskdrive.config import (
     FLOW_CURRICULUM_LEVELS,
@@ -27,9 +27,44 @@ from riskdrive.environment import (
     make_env,
 )
 from riskdrive.evaluation import wilson_interval
+from riskdrive.interactive import ManualDriveSession
 from riskdrive.metrics import EpisodeMetrics
 from riskdrive.traffic import RandomTrafficVehicle
 from riskdrive.train import meets_promotion_criteria, parse_args
+
+
+class FixedActionPolicy:
+    observation_mode = "kinematics"
+
+    def __init__(self, action: int) -> None:
+        self.fixed_action = action
+        self.calls = 0
+
+    def action(self, observation: object, env: object) -> int:
+        del observation, env
+        self.calls += 1
+        return self.fixed_action
+
+
+def make_manual_drive_session(seed: int = 10_000) -> ManualDriveSession:
+    env = make_env(
+        "same_direction_flow",
+        "flow_safe_max",
+        render_mode="rgb_array",
+        render_camera="roadside",
+        maximum_safety_supervisor=True,
+        lane_change_strategy="manual",
+        policy_frequency_hz=15,
+    )
+    observation, reset_info = env.reset(seed=seed)
+    idle = env.unwrapped.action_type.actions_indexes["IDLE"]
+    return ManualDriveSession(
+        env=env,
+        policy=FixedActionPolicy(idle),
+        observation=observation,
+        reset_info=reset_info,
+        model_decision_interval=3,
+    )
 
 
 def test_safety_v2_reward_makes_collision_dominate_step_rewards() -> None:
@@ -547,6 +582,240 @@ def test_disciplined_lane_guard_allows_required_change_into_clear_lane() -> None
         assert info["lane_change_guard"]["return_lane"] == current_lane
     finally:
         env.close()
+
+
+def test_fastest_safe_route_selects_best_open_lane_instead_of_braking() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "flow_safe_max",
+        maximum_safety_supervisor=True,
+        lane_change_strategy="fastest_safe_route",
+    )
+    try:
+        observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        current_lane = int(ego.lane_index[2])
+        left_lane = current_lane - 1
+        right_lane = current_lane + 1
+        lane_vehicles = {
+            lane: [
+                vehicle
+                for vehicle in highway.road.vehicles
+                if vehicle is not ego and int(vehicle.lane_index[2]) == lane
+            ]
+            for lane in range(3)
+        }
+        for lane, vehicles in lane_vehicles.items():
+            for index, vehicle in enumerate(vehicles):
+                vehicle.position[0] = (
+                    ego.position[0] + 140.0 + lane * 10.0 + index * 5.0
+                )
+                vehicle.speed = ego.speed
+        lane_vehicles[current_lane][0].position[0] = ego.position[0] + 25.0
+        lane_vehicles[current_lane][0].speed = ego.speed - 5.0
+        lane_vehicles[left_lane][0].position[0] = ego.position[0] + 90.0
+        lane_vehicles[right_lane][0].position[0] = ego.position[0] + 45.0
+
+        slower = highway.action_type.actions_indexes["SLOWER"]
+        lane_left = highway.action_type.actions_indexes["LANE_LEFT"]
+        policy = LaneStrategyPolicy(
+            FixedActionPolicy(slower),
+            strategy="fastest_safe_route",
+        )
+
+        action = policy.action(observation, env)
+        _observation, _reward, _terminated, _truncated, info = env.step(action)
+
+        assert action == lane_left
+        assert info["safety_shield"]["effective_action"] == lane_left
+        assert info["safety_shield"]["intervened"] is False
+        assert info["lane_change_guard"]["strategy"] == "fastest_safe_route"
+    finally:
+        env.close()
+
+
+def test_manual_lane_button_request_can_change_an_open_lane() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "flow_safe_max",
+        maximum_safety_supervisor=True,
+        lane_change_strategy="manual",
+    )
+    try:
+        observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        ego = highway.vehicle
+        current_lane = int(ego.lane_index[2])
+        target_lane = current_lane - 1
+        for lane in range(3):
+            for index, vehicle in enumerate(
+                vehicle
+                for vehicle in highway.road.vehicles
+                if vehicle is not ego and int(vehicle.lane_index[2]) == lane
+            ):
+                vehicle.position[0] = (
+                    ego.position[0] + 120.0 + lane * 10.0 + index * 5.0
+                )
+                vehicle.speed = ego.speed
+
+        idle = highway.action_type.actions_indexes["IDLE"]
+        lane_left = highway.action_type.actions_indexes["LANE_LEFT"]
+        policy = LaneStrategyPolicy(
+            FixedActionPolicy(idle),
+            strategy="manual",
+            manual_direction="left",
+        )
+
+        action = policy.action(observation, env)
+        _observation, _reward, _terminated, _truncated, info = env.step(action)
+
+        assert target_lane >= 0
+        assert action == lane_left
+        assert info["safety_shield"]["effective_action"] == lane_left
+        assert info["safety_shield"]["intervened"] is False
+        assert info["lane_change_guard"]["strategy"] == "manual"
+    finally:
+        env.close()
+
+
+def test_manual_keep_lane_button_suppresses_model_lane_change() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "flow_safe_max",
+        maximum_safety_supervisor=True,
+        lane_change_strategy="manual",
+    )
+    try:
+        observation, _info = env.reset(seed=10_000)
+        highway = env.unwrapped
+        lane_left = highway.action_type.actions_indexes["LANE_LEFT"]
+        idle = highway.action_type.actions_indexes["IDLE"]
+        policy = LaneStrategyPolicy(
+            FixedActionPolicy(lane_left),
+            strategy="manual",
+            manual_direction="keep",
+        )
+
+        assert policy.action(observation, env) == idle
+    finally:
+        env.close()
+
+
+def test_manual_dashboard_session_advances_without_resetting() -> None:
+    session = make_manual_drive_session()
+    try:
+        original_env = session.env
+        original_x = float(session.highway.vehicle.position[0])
+
+        assert session.command("keep") == "Keeping lane"
+        assert session.env is original_env
+        assert session.metrics()["steps"] == 1
+        assert float(session.highway.vehicle.position[0]) > original_x
+    finally:
+        session.close()
+
+
+def test_live_manual_rendering_keeps_model_at_original_decision_rate() -> None:
+    session = make_manual_drive_session()
+    try:
+        assert session.riskdrive.policy_frequency == 15
+        assert isinstance(session.policy, FixedActionPolicy)
+
+        for _ in range(6):
+            session.tick()
+
+        assert session.metrics()["steps"] == 6
+        assert session.policy.calls == 2
+    finally:
+        session.close()
+
+
+def test_manual_dashboard_safe_lane_button_controls_same_session() -> None:
+    session = make_manual_drive_session()
+    try:
+        original_env = session.env
+        highway = session.highway
+        ego = highway.vehicle
+        start_lane = int(ego.lane_index[2])
+        target_lane = start_lane + 1
+        for index, vehicle in enumerate(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego
+        ):
+            vehicle.position[0] = float(ego.position[0]) + 100.0 + index * 5.0
+            vehicle.speed = ego.speed
+
+        status = session.command("right")
+
+        assert status in {"Lane change accepted", "Lane change in progress"}
+        assert session.env is original_env
+        assert int(ego.target_lane_index[2]) == target_lane
+        assert session.metrics()["steps"] >= 1
+    finally:
+        session.close()
+
+
+def test_manual_dashboard_rejects_right_edge_without_advancing() -> None:
+    session = make_manual_drive_session()
+    try:
+        highway = session.highway
+        ego = highway.vehicle
+        rightmost_lane = int(highway.config["lanes_count"]) - 1
+        rightmost_index = (
+            ego.lane_index[0],
+            ego.lane_index[1],
+            rightmost_lane,
+        )
+        ego.lane_index = rightmost_index
+        ego.target_lane_index = rightmost_index
+        ego.position = highway.road.network.get_lane(rightmost_index).position(
+            float(ego.position[0]),
+            0.0,
+        )
+
+        assert session.command("right") == "cannot go further"
+        assert session.metrics()["steps"] == 0
+    finally:
+        session.close()
+
+
+def test_manual_dashboard_rejects_unsafe_lane_without_advancing() -> None:
+    session = make_manual_drive_session()
+    try:
+        highway = session.highway
+        ego = highway.vehicle
+        target_lane = int(ego.lane_index[2]) + 1
+        target_index = (
+            ego.lane_index[0],
+            ego.lane_index[1],
+            target_lane,
+        )
+        blocking_vehicle = next(
+            vehicle
+            for vehicle in highway.road.vehicles
+            if vehicle is not ego
+        )
+        blocking_vehicle.lane_index = target_index
+        blocking_vehicle.target_lane_index = target_index
+        blocking_vehicle.position = highway.road.network.get_lane(
+            target_index
+        ).position(float(ego.position[0]) + 5.0, 0.0)
+        blocking_vehicle.speed = ego.speed
+
+        assert session.command("right") == "Not safe lane change"
+        assert session.metrics()["steps"] == 0
+    finally:
+        session.close()
+
+
+def test_lane_strategy_rejects_unknown_mode() -> None:
+    with pytest.raises(ValueError, match="strategy must be one of"):
+        LaneStrategyPolicy(
+            FixedActionPolicy(1),
+            strategy="teleport",
+        )
 
 
 def test_disciplined_lane_guard_allows_one_safe_return_after_pass() -> None:
