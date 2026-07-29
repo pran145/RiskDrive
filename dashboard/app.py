@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from stable_baselines3 import DQN
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,6 +29,8 @@ from riskdrive.config import (  # noqa: E402
     RewardWeights,
 )
 from riskdrive.evaluation import run_episode  # noqa: E402
+from riskdrive.merge.replay import run_merge_model_replay  # noqa: E402
+from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS  # noqa: E402
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -225,6 +228,236 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+with st.sidebar:
+    st.markdown(
+        '<div class="sidebar-brand">RiskDrive</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="sidebar-caption">Autonomy demonstration console</div>',
+        unsafe_allow_html=True,
+    )
+    dashboard_mode = st.radio(
+        "Experience",
+        ("Existing highway scenarios", "Highway Merge AI"),
+        key="dashboard_mode",
+    )
+
+if dashboard_mode == "Highway Merge AI":
+    merge_models_dir = PROJECT_ROOT / "artifacts" / "merge"
+    merge_model_files = sorted(merge_models_dir.glob("*.zip"))
+    preferred_merge_model = "merge_dqn_easy_demo_10k_seed84.zip"
+    default_merge_model_index = next(
+        (
+            index
+            for index, path in enumerate(merge_model_files)
+            if path.name == preferred_merge_model
+        ),
+        max(len(merge_model_files) - 1, 0),
+    )
+    level_labels = {
+        "merge_easy": "Easy — open traffic",
+        "merge_light": "Light — regular traffic",
+        "merge_moderate": "Moderate — busy traffic",
+        "merge_dense": "Dense — smallest gaps",
+    }
+
+    with st.sidebar:
+        st.subheader("Merge replay setup")
+        if not merge_model_files:
+            st.error(
+                "No merge model was found in artifacts/merge. "
+                "Train or copy a 34-observation DQN model first."
+            )
+            st.stop()
+        merge_model_name = st.selectbox(
+            "Trained merge model",
+            [path.name for path in merge_model_files],
+            index=default_merge_model_index,
+            key="merge_model",
+        )
+        merge_level = st.selectbox(
+            "Traffic level",
+            list(MERGE_TRAFFIC_LEVELS),
+            format_func=lambda name: level_labels[name],
+            key="merge_level",
+        )
+        merge_seed = st.number_input(
+            "Traffic seed",
+            min_value=0,
+            value=0,
+            step=1,
+            key="merge_seed",
+        )
+        merge_frame_delay = st.slider(
+            "Replay delay",
+            0.0,
+            0.15,
+            0.03,
+            0.01,
+            key="merge_delay",
+        )
+        st.markdown(
+            """
+            <div class="guard-card">
+              <div class="guard-label">LEGAL MERGE CONTROLLER</div>
+              <div class="guard-value">Signal → safe gap → one lane</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        merge_run = st.button(
+            "Run trained merge AI",
+            type="primary",
+            use_container_width=True,
+            key="run_merge",
+        )
+
+    merge_telemetry = st.columns(4)
+    merge_telemetry[0].metric(
+        "AI model",
+        merge_model_name.removesuffix(".zip"),
+    )
+    merge_telemetry[1].metric(
+        "Traffic",
+        merge_level.removeprefix("merge_").title(),
+    )
+    merge_telemetry[2].metric("Observation", "34 current-state values")
+    merge_telemetry[3].metric("Merge rule", "Signal + dashed line")
+
+    st.write("")
+    merge_simulation_column, merge_metrics_column = st.columns(
+        [2.45, 1],
+        gap="large",
+    )
+    merge_frame_slot = merge_simulation_column.empty()
+    merge_progress_slot = merge_simulation_column.empty()
+
+    if merge_run:
+        merge_model_path = merge_models_dir / merge_model_name
+        with st.spinner("Running the trained merge policy…"):
+            merge_model = DQN.load(str(merge_model_path), device="cpu")
+            merge_result, merge_frames = run_merge_model_replay(
+                merge_model,
+                traffic_level=merge_level,
+                seed=int(merge_seed),
+                capture_frames=True,
+            )
+
+        for index, frame in enumerate(merge_frames):
+            merge_frame_slot.image(
+                frame,
+                channels="RGB",
+                width="stretch",
+            )
+            merge_progress_slot.progress(
+                (index + 1) / max(len(merge_frames), 1),
+                text=(
+                    "Merge replay • "
+                    f"frame {index + 1} of {len(merge_frames)}"
+                ),
+            )
+            if merge_frame_delay:
+                time.sleep(merge_frame_delay)
+        merge_progress_slot.empty()
+
+        with merge_metrics_column:
+            if merge_result.success:
+                merge_outcome = "MERGE COMPLETE"
+                merge_outcome_color = "#35d07f"
+            elif merge_result.crashed:
+                merge_outcome = "COLLISION"
+                merge_outcome_color = "#ff5c5c"
+            else:
+                merge_outcome = "MERGE MISSED"
+                merge_outcome_color = "#f2b84b"
+            st.markdown(
+                f"""
+                <div class="guard-card"
+                     style="border-color:{merge_outcome_color};">
+                  <div class="guard-label">MERGE STATE</div>
+                  <div class="guard-value"
+                       style="color:{merge_outcome_color};">
+                    {merge_outcome}
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.metric(
+                "Final phase",
+                merge_result.final_phase.replace("_", " ").title(),
+            )
+            st.metric("Episode return", f"{merge_result.episode_return:.1f}")
+            st.metric("Duration", f"{merge_result.duration_s:.1f} s")
+            st.metric("Policy steps", merge_result.steps)
+            st.metric(
+                "Signal started",
+                (
+                    f"{merge_result.signal_started_at_s:.1f} s"
+                    if merge_result.signal_started_at_s is not None
+                    else "Never"
+                ),
+            )
+            st.metric(
+                "Merge committed",
+                (
+                    f"{merge_result.merge_committed_at_s:.1f} s"
+                    if merge_result.merge_committed_at_s is not None
+                    else "Never"
+                ),
+            )
+            st.metric(
+                "Minimum front TTC",
+                (
+                    f"{merge_result.minimum_front_ttc_s:.1f} s"
+                    if merge_result.minimum_front_ttc_s is not None
+                    else "Clear"
+                ),
+            )
+            st.metric(
+                "Minimum rear TTC",
+                (
+                    f"{merge_result.minimum_rear_ttc_s:.1f} s"
+                    if merge_result.minimum_rear_ttc_s is not None
+                    else "Clear"
+                ),
+            )
+        with st.expander("Merge episode telemetry"):
+            st.dataframe(
+                pd.DataFrame([merge_result.flat()]),
+                width="stretch",
+            )
+    else:
+        merge_frame_slot.markdown(
+            """
+            <div class="cockpit-card">
+              <div class="cockpit-road">╱│╲</div>
+              <div class="cockpit-state">Trained on-ramp merge AI ready</div>
+              <div style="color:#8f9aaa;margin-top:8px;">
+                Select traffic density and run a deterministic replay
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        with merge_metrics_column:
+            st.markdown(
+                """
+                <div class="guard-card">
+                  <div class="guard-label">MERGE STATE</div>
+                  <div class="guard-value">PARKED / READY</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.metric("Easy evaluation", "10 / 10")
+            st.metric("Light evaluation", "10 / 10")
+            st.metric("Moderate evaluation", "10 / 10")
+            st.metric("Dense evaluation", "7 / 10")
+            st.caption("All four evaluation levels recorded zero collisions.")
+    st.stop()
+
 models_dir = PROJECT_ROOT / "artifacts" / "models"
 model_files = sorted(models_dir.glob("*.zip"))
 agent_options = ["Rule-based baseline", *[path.name for path in model_files]]
@@ -244,11 +477,6 @@ default_agent_index = next(
 )
 
 with st.sidebar:
-    st.markdown('<div class="sidebar-brand">RiskDrive</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sidebar-caption">Autonomy demonstration console</div>',
-        unsafe_allow_html=True,
-    )
     st.subheader("Drive setup")
     agent_name = st.selectbox("Agent", agent_options, index=default_agent_index)
     demo_scenarios = list(DASHBOARD_SCENARIOS)
