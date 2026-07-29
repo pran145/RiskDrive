@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from riskdrive.config import (  # noqa: E402
     TRAFFIC_SCENARIOS,
     RewardWeights,
 )
-from riskdrive.evaluation import run_episode  # noqa: E402
+from riskdrive.environment import make_env  # noqa: E402
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -256,7 +257,30 @@ with st.sidebar:
         demo_scenarios,
         index=demo_scenarios.index("flow_challenge"),
     )
-    seed = st.number_input("Traffic seed", min_value=0, value=50_002, step=1)
+    if "seed" not in st.session_state:
+        st.session_state.seed = 50_002
+
+    def _randomize_seed() -> None:
+        st.session_state.seed = random.randint(0, 1_000_000)
+
+    seed_column, randomize_column = st.columns([3, 1])
+    seed = seed_column.number_input(
+        "Traffic seed", min_value=0, step=1, key="seed"
+    )
+    randomize_column.button(
+        "🎲",
+        help="Randomize seed",
+        use_container_width=True,
+        on_click=_randomize_seed,
+    )
+    episode_duration = st.slider(
+        "Episode duration (s)",
+        min_value=20,
+        max_value=180,
+        value=TRAFFIC_SCENARIOS["flow_challenge"].duration_seconds,
+        step=10,
+        help="Overrides the scenario's default episode length.",
+    )
     frame_delay = st.slider("Replay delay", 0.0, 0.15, 0.03, 0.01)
     safety_shield = st.checkbox(
         "Emergency braking guard",
@@ -330,38 +354,103 @@ st.write("")
 simulation_column, metrics_column = st.columns([2.45, 1], gap="large")
 frame_slot = simulation_column.empty()
 progress_slot = simulation_column.empty()
+with metrics_column:
+    st.markdown("**Live reward**")
+    reward_chart_slot = st.empty()
 
 if run:
-    scenario = TRAFFIC_SCENARIOS[scenario_name]
+    scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
+        duration_seconds=episode_duration
+    )
     if agent_name == "Rule-based baseline":
         policy = RuleBasedPolicy(target_speed_mps=scenario.target_speed_mps)
+        resolved_observation_mode = "kinematics"
     else:
         policy = SB3Policy.load(models_dir / agent_name)
+        resolved_observation_mode = policy.observation_mode
 
-    with st.spinner("Simulating episode…"):
-        result, frames = run_episode(
-            policy,
-            scenario=scenario,
-            reward_profile=reward_weights,
-            seed=int(seed),
-            capture_frames=True,
-            render_camera="roadside",
-            observation_mode="auto",
-            safety_shield=safety_shield,
-            necessary_lane_changes_only=True,
-        )
+    env = make_env(
+        scenario,
+        reward_weights,
+        render_mode="rgb_array",
+        render_camera="roadside",
+        observation_mode=resolved_observation_mode,
+        safety_shield=safety_shield,
+        necessary_lane_changes_only=True,
+    )
 
-    for index, frame in enumerate(frames):
+    # HighwayEnv only auto-renders once per decision (policy_frequency, 5/s
+    # by default) but internally simulates several physics sub-steps per
+    # decision (simulation_frequency, 15/s by default). Capturing every
+    # sub-step render -- not just the final one -- gives real intermediate
+    # motion instead of a 5fps slideshow, with no interpolation involved.
+    base_env = env.unwrapped
+    substep_frames: list = []
+    _original_render = base_env.render
+
+    def _capturing_render(*args, **kwargs):
+        image = _original_render(*args, **kwargs)
+        if image is not None:
+            substep_frames.append(image)
+        return image
+
+    base_env.render = _capturing_render
+
+    # Simulate the whole episode up front (fast, no display waits) and
+    # collect every sub-step frame plus per-decision reward -- then play
+    # the captured frames back at a steady pace. Rendering during live
+    # simulation was choppier because Streamlit's redraw fought with
+    # env.step()/policy.action() timing between frames.
+    playback_frames: list = []
+    step_records: list[dict[str, float]] = []
+    try:
+        with st.spinner("Simulating episode…"):
+            observation, reset_info = env.reset(seed=int(seed))
+            substep_frames.clear()
+            env.render()
+            playback_frames.extend(substep_frames)
+
+            terminated = truncated = False
+            final_info: dict = {}
+            step_index = 0
+            while not (terminated or truncated):
+                action = policy.action(observation, env)
+                substep_frames.clear()
+                observation, _reward, terminated, truncated, final_info = env.step(
+                    action
+                )
+                env.render()  # captures the final sub-step frame (not auto-rendered by step())
+                step_index += 1
+                playback_frames.extend(substep_frames)
+                step_records.append(
+                    {"step": step_index, "reward": final_info["riskdrive_reward"]}
+                )
+    finally:
+        base_env.render = _original_render
+        env.close()
+
+    decisions_per_frame = max(len(step_records) / max(len(playback_frames), 1), 1e-9)
+    reward_history: list[dict[str, float]] = []
+    next_decision = 0
+    for frame_index, frame in enumerate(playback_frames):
         frame_slot.image(frame, channels="RGB", width="stretch")
         progress_slot.progress(
-            (index + 1) / max(len(frames), 1),
-            text=f"Autonomy replay • frame {index + 1} of {len(frames)}",
+            (frame_index + 1) / max(len(playback_frames), 1),
+            text=f"Autonomy replay • frame {frame_index + 1} of {len(playback_frames)}",
         )
+        covered_decision = int((frame_index + 1) * decisions_per_frame)
+        if covered_decision > next_decision and next_decision < len(step_records):
+            reward_history.append(step_records[next_decision])
+            reward_chart_slot.line_chart(
+                pd.DataFrame(reward_history).set_index("step"),
+                height=200,
+            )
+            next_decision += 1
         if frame_delay:
             time.sleep(frame_delay)
     progress_slot.empty()
 
-    metrics = result.metrics
+    metrics = final_info["episode_metrics"]
     with metrics_column:
         outcome = "DRIVE COMPLETE" if metrics["success"] else "COLLISION"
         outcome_color = "#35d07f" if metrics["success"] else "#ff5c5c"
@@ -383,7 +472,7 @@ if run:
             "A guard intervention means the runtime rejected or replaced a requested action."
         )
     with st.expander("Episode telemetry"):
-        st.dataframe(pd.DataFrame([result.flat()]), width="stretch")
+        st.dataframe(pd.DataFrame(step_records), width="stretch")
 else:
     frame_slot.markdown(
         """

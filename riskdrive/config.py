@@ -166,6 +166,19 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         traffic_speed_range_mps=(20.0, 29.0),
         description="Held-out-style one-way flow with dense, varied traffic.",
     ),
+    "flow_overload": TrafficScenario(
+        name="flow_overload",
+        vehicles_count=90,
+        vehicles_density=2.00,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(18.0, 31.0),
+        duration_seconds=50,
+        description=(
+            "Beyond-curriculum one-way flow: heavier traffic and wider speed "
+            "spread than flow_challenge, for stress-testing a trained model."
+        ),
+    ),
     "dense": TrafficScenario(
         name="dense",
         vehicles_count=30,
