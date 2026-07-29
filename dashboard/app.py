@@ -111,6 +111,7 @@ DEFAULT_TRAFFIC_STRESS_MULTIPLIER = 5.0
 LIVE_RENDER_FPS = 15
 TRAINED_POLICY_FPS = 5
 LIVE_FRAME_INTERVAL_SECONDS = 1.0 / LIVE_RENDER_FPS
+DASHBOARD_TEST_DURATION_SECONDS = 120
 
 st.set_page_config(
     page_title="RiskDrive Autonomy",
@@ -590,7 +591,7 @@ progress_slot = simulation_column.empty()
 live_metrics_slot = metrics_column.empty()
 
 scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
-    duration_seconds=60
+    duration_seconds=DASHBOARD_TEST_DURATION_SECONDS
 )
 result: EpisodeResult | None = None
 manual_session: ManualDriveSession | None = None

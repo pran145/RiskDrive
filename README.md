@@ -314,10 +314,11 @@ adjacent lanes, with 30 m initial center-to-center clearance and 25 m spacing
 between rear rows. A seeded half of the rear group starts 2–4 m/s faster,
 within each scenario's speed range, so those cars approach naturally during
 the episode instead of spawning dangerously close. All vehicles still travel
-in the same direction. Qualification and dashboard episodes last 60 seconds
-so the catch-up behavior has time to develop. Every promotion test must report
-both ahead and rear traffic in 100% of its episodes or the test is rejected as
-invalid.
+in the same direction. Qualification episodes retain their 60-second horizon
+for comparable results, while dashboard driving tests run for 120 seconds so
+rear catch-up behavior and longer-term decisions are easier to observe. Every
+promotion test must report both ahead and rear traffic in 100% of its episodes
+or the test is rejected as invalid.
 
 Run up to five million steps:
 
