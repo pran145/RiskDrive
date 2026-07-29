@@ -4,6 +4,12 @@ This package is intentionally isolated from RiskDrive's existing highway,
 hazard, rear-end, agent, and training modules.
 """
 
+from riskdrive.merge.control import (
+    MergeActionController,
+    MergeActionResolution,
+    MergeDecision,
+    MergePhase,
+)
 from riskdrive.merge.geometry import (
     MergeRoadSpec,
     MergeZone,
@@ -25,6 +31,10 @@ __all__ = [
     "MergeObservationEncoder",
     "MergeObservationSnapshot",
     "MergeObservationType",
+    "MergeActionController",
+    "MergeActionResolution",
+    "MergeDecision",
+    "MergePhase",
     "MergeTrafficLevel",
     "MergeZone",
     "MERGE_CURRICULUM_LEVELS",

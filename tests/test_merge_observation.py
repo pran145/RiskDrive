@@ -32,7 +32,7 @@ def test_merge_observation_has_stable_named_normalized_shape() -> None:
         encoder = MergeObservationEncoder()
         values = _feature_values(env, observation)
 
-        assert encoder.size == 24
+        assert encoder.size == 34
         assert observation.shape == (encoder.size,)
         assert observation.dtype == np.float32
         assert np.all(observation >= -1.0)
@@ -60,7 +60,7 @@ def test_merge_observation_shape_is_fixed_across_levels_and_seeds(
     env = MergeTrafficEnv({"traffic_level": level_name})
     try:
         observation, _info = env.reset(seed=seed)
-        assert observation.shape == (24,)
+        assert observation.shape == (34,)
         assert env.observation_space.contains(observation)
     finally:
         env.close()

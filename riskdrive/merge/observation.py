@@ -10,6 +10,7 @@ import numpy as np
 from gymnasium import spaces
 from highway_env.envs.common.observation import ObservationType
 
+from riskdrive.merge.control import MergePhase
 from riskdrive.merge.geometry import MergeRoadSpec, MergeZone
 
 
@@ -37,10 +38,14 @@ class MergeObservationSnapshot:
     front_gap_sufficient: bool
     rear_gap_sufficient: bool
     gap_acceptable: bool
+    signal_on: bool
+    signal_progress: float
+    merge_phase: MergePhase
 
     def to_dict(self) -> dict[str, object]:
         values = asdict(self)
         values["zone"] = self.zone.value
+        values["merge_phase"] = self.merge_phase.value
         return values
 
 
@@ -78,6 +83,9 @@ class MergeObservationEncoder:
         "front_gap_sufficient",
         "rear_gap_sufficient",
         "gap_acceptable",
+        "signal_on",
+        "signal_progress",
+        *(f"phase_{phase.value}" for phase in MergePhase),
     )
 
     @property
@@ -187,6 +195,20 @@ class MergeObservationEncoder:
             front_gap is None or front_gap >= front_required
         )
         rear_gap_sufficient = rear_gap is None or rear_gap >= rear_required
+        controller = getattr(env, "merge_controller", None)
+        if controller is None:
+            signal_on = False
+            signal_progress = 0.0
+            merge_phase = MergePhase.APPROACH
+        else:
+            signal_on = bool(controller.signal_on)
+            signal_progress = float(
+                controller.signal_progress(
+                    elapsed_s=float(env.time),
+                    x_m=ego_x,
+                )
+            )
+            merge_phase = controller.phase
 
         return MergeObservationSnapshot(
             zone=zone,
@@ -217,6 +239,9 @@ class MergeObservationEncoder:
             front_gap_sufficient=front_gap_sufficient,
             rear_gap_sufficient=rear_gap_sufficient,
             gap_acceptable=front_gap_sufficient and rear_gap_sufficient,
+            signal_on=signal_on,
+            signal_progress=signal_progress,
+            merge_phase=merge_phase,
         )
 
     def encode(self, snapshot: MergeObservationSnapshot) -> np.ndarray:
@@ -303,6 +328,9 @@ class MergeObservationEncoder:
             float(snapshot.front_gap_sufficient),
             float(snapshot.rear_gap_sufficient),
             float(snapshot.gap_acceptable),
+            float(snapshot.signal_on),
+            float(np.clip(snapshot.signal_progress, 0.0, 1.0)),
+            *(float(snapshot.merge_phase is phase) for phase in MergePhase),
         ]
         encoded = np.asarray(values, dtype=np.float32)
         if encoded.shape != (self.size,):

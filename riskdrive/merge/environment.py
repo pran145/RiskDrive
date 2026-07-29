@@ -10,6 +10,7 @@ from highway_env.road.road import Road
 from highway_env.vehicle.behavior import IDMVehicle
 from highway_env.vehicle.kinematics import Vehicle
 
+from riskdrive.merge.control import MergeActionController, MergePhase
 from riskdrive.merge.geometry import MergeRoadSpec, build_merge_road_network
 from riskdrive.merge.observation import MergeObservationType
 from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS, MergeTrafficLevel
@@ -61,9 +62,11 @@ class MergeTrafficEnv(AbstractEnv):
     ) -> None:
         self.road_spec = MergeRoadSpec()
         self.active_traffic_level: MergeTrafficLevel | None = None
+        self.merge_controller = MergeActionController()
         super().__init__(config=config, render_mode=render_mode)
 
     def _reset(self) -> None:
+        self.merge_controller.reset()
         self._create_road()
         self._create_vehicles()
 
@@ -197,9 +200,57 @@ class MergeTrafficEnv(AbstractEnv):
         del action
         return 0.0
 
+    def step(
+        self,
+        action: int,
+    ) -> tuple[np.ndarray, float, bool, bool, dict]:
+        observation_type = self.observation_type
+        if not isinstance(observation_type, MergeObservationType):
+            raise RuntimeError("MergeTrafficEnv requires MergeObservationType.")
+        current_snapshot = observation_type.encoder.snapshot(self)
+        requested_action = self.action_type.actions[int(action)]
+        resolution = self.merge_controller.resolve(
+            requested_action,
+            elapsed_s=float(self.time),
+            x_m=float(self.vehicle.position[0]),
+            on_ramp=current_snapshot.on_ramp,
+            merge_allowed=current_snapshot.merge_allowed,
+            gap_acceptable=current_snapshot.gap_acceptable,
+            in_ramp_approach=(
+                current_snapshot.zone.value == "ramp_approach"
+            ),
+        )
+        applied_action = self.action_type.actions_indexes[
+            resolution.applied_action
+        ]
+        observation, reward, terminated, truncated, info = super().step(
+            applied_action
+        )
+        self.merge_controller.after_step(
+            elapsed_s=float(self.time),
+            x_m=float(self.vehicle.position[0]),
+            on_ramp=self._ego_on_ramp(),
+            crashed=bool(self.vehicle.crashed),
+            taper_end_m=self.road_spec.taper_end_m,
+        )
+        observation = observation_type.observe()
+        if self.merge_controller.phase is MergePhase.FAILED:
+            terminated = True
+        if observation_type.last_snapshot is not None:
+            info["merge_observation"] = (
+                observation_type.last_snapshot.to_dict()
+            )
+        info["merge_control"] = self.merge_controller.telemetry(
+            elapsed_s=float(self.time),
+            x_m=float(self.vehicle.position[0]),
+        )
+        info["action"] = int(action)
+        return observation, reward, terminated, truncated, info
+
     def _is_terminated(self) -> bool:
         return bool(
             self.vehicle.crashed
+            or self.merge_controller.phase is MergePhase.FAILED
             or (
                 bool(self.config["offroad_terminal"])
                 and not self.vehicle.on_road
@@ -237,6 +288,10 @@ class MergeTrafficEnv(AbstractEnv):
                     for vehicle in self.road.vehicles
                 ),
                 "training_reward_enabled": False,
+                "merge_control": self.merge_controller.telemetry(
+                    elapsed_s=float(self.time),
+                    x_m=x_m,
+                ),
             }
         )
         if (
