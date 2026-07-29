@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -24,6 +26,79 @@ from riskdrive.config import (  # noqa: E402
     RewardWeights,
 )
 from riskdrive.evaluation import run_episode  # noqa: E402
+from riskdrive.telemetry import StepTelemetry, risk_level  # noqa: E402
+
+
+def display_measurement(value: Any, unit: str, precision: int = 1) -> str:
+    """Format optional distance and time values for the cockpit."""
+
+    if value is None:
+        return "Clear"
+    return f"{float(value):.{precision}f} {unit}"
+
+
+def road_telemetry_html(
+    sample: StepTelemetry,
+    *,
+    target_speed_mps: float,
+) -> str:
+    """Render synchronized road context for one replay frame."""
+
+    state = sample.state
+    level = risk_level(state)
+    risk_color = {
+        "Safe": "#35d07f",
+        "Caution": "#f5bd4f",
+        "Danger": "#ff5c5c",
+    }[level]
+    guard_status = (
+        str(sample.guard_reason).replace("_", " ").title()
+        if sample.guard_intervened
+        else "Monitoring"
+    )
+    front_gap = display_measurement(state.get("nearest_ahead_gap"), "m")
+    rear_gap = display_measurement(state.get("nearest_behind_gap"), "m")
+    time_to_collision = display_measurement(state.get("time_to_collision"), "s")
+    turn_signal = str(getattr(sample, "turn_signal", "off"))
+    left_signal_class = "signal-active" if turn_signal == "left" else ""
+    right_signal_class = "signal-active" if turn_signal == "right" else ""
+    return f"""
+    <div class="road-status-card">
+      <div class="road-status-heading">
+        <div>
+          <div class="guard-label">LIVE ROAD SITUATION</div>
+          <div class="road-action">
+            <span class="turn-signal {left_signal_class}">◀</span>
+            {sample.action_name}
+            <span class="turn-signal {right_signal_class}">▶</span>
+          </div>
+        </div>
+        <div class="risk-pill" style="color:{risk_color};border-color:{risk_color};">
+          {level.upper()}
+        </div>
+      </div>
+      <div class="road-telemetry-grid">
+        <div><span>Lane</span><strong>{int(state["lane"]) + 1} / 3</strong></div>
+        <div><span>Speed</span><strong>{float(state["speed"]):.1f} m/s</strong></div>
+        <div><span>Target</span><strong>{target_speed_mps:.1f} m/s</strong></div>
+        <div><span>Front gap</span><strong>{front_gap}</strong></div>
+        <div><span>Rear gap</span><strong>{rear_gap}</strong></div>
+        <div><span>Time to collision</span><strong>{time_to_collision}</strong></div>
+      </div>
+      <div class="guard-monitor">
+        Guard: <strong>{guard_status}</strong> · Step reward: {sample.reward:+.3f}
+      </div>
+    </div>
+    """
+
+
+def load_v2_manifest() -> dict[str, Any] | None:
+    """Load the checked-in V2 training record when available."""
+
+    path = PROJECT_ROOT / "artifacts" / "models" / "selfdrivev2_seed45_manifest.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
 
 MAX_SIMULATION_SEED = 2**32 - 1
 DEFAULT_TRAFFIC_STRESS_MULTIPLIER = 5.0
@@ -191,6 +266,77 @@ st.markdown(
         font-weight: 750;
         margin-top: 7px;
     }
+    .road-status-card {
+        border-radius: 16px;
+        border: 1px solid var(--rd-line);
+        background: linear-gradient(145deg, #171c24, #10141b);
+        padding: 18px;
+        min-height: 340px;
+    }
+    .road-status-heading {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--rd-line);
+    }
+    .road-action {
+        color: var(--rd-text);
+        font-size: 1.45rem;
+        font-weight: 750;
+        margin-top: 6px;
+    }
+    .turn-signal {
+        color: #495363;
+        display: inline-block;
+        font-size: 1rem;
+        margin: 0 6px;
+        text-shadow: none;
+    }
+    .turn-signal.signal-active {
+        color: #ffbd2e;
+        text-shadow: 0 0 13px rgba(255, 189, 46, .8);
+    }
+    .risk-pill {
+        border: 1px solid;
+        border-radius: 999px;
+        padding: 7px 10px;
+        font-size: .7rem;
+        font-weight: 850;
+        letter-spacing: .1em;
+    }
+    .road-telemetry-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 14px;
+    }
+    .road-telemetry-grid > div {
+        background: #0d1117;
+        border: 1px solid #242b36;
+        border-radius: 11px;
+        padding: 10px 12px;
+    }
+    .road-telemetry-grid span {
+        display: block;
+        color: var(--rd-muted);
+        font-size: .7rem;
+        text-transform: uppercase;
+        letter-spacing: .08em;
+    }
+    .road-telemetry-grid strong {
+        display: block;
+        color: var(--rd-text);
+        font-size: .95rem;
+        margin-top: 4px;
+    }
+    .guard-monitor {
+        color: var(--rd-muted);
+        font-size: .78rem;
+        margin-top: 14px;
+    }
+    .guard-monitor strong { color: #8dbcff; }
     .sidebar-brand {
         color: white;
         font-size: 1.4rem;
@@ -226,8 +372,10 @@ st.markdown(
 
 models_dir = PROJECT_ROOT / "artifacts" / "models"
 model_files = sorted(models_dir.glob("*.zip"))
+v2_manifest = load_v2_manifest()
 agent_options = ["Rule-based baseline", *[path.name for path in model_files]]
 preferred_agents = (
+    "selfdrivev5_final_accel_best.zip",
     "selfdrivev2_seed45_best.zip",
     "selfdrivev2_seed45.zip",
     "direct_same_direction_flow_balanced.zip",
@@ -386,10 +534,23 @@ telemetry_columns[3].metric(
     f"{traffic_intensity:.1f}× / 50+ cars",
 )
 
+if agent_name == "selfdrivev2_seed45_best.zip" and v2_manifest:
+    final_level = v2_manifest["levels"][-1]
+    validation = final_level["best_evaluation"]
+    st.caption(
+        "Selected checkpoint: V2 best · "
+        f"{validation['success_rate']:.0%} observed held-out success "
+        f"({validation['episodes']} {final_level['scenario'].replace('_', ' ')} episodes) · "
+        f"95% Wilson interval {validation['success_rate_wilson_95_lower']:.1%}–"
+        f"{validation['success_rate_wilson_95_upper']:.1%}. "
+        "This is simulated success rate, not real-world driving accuracy."
+    )
+
 st.write("")
 simulation_column, metrics_column = st.columns([2.45, 1], gap="large")
 frame_slot = simulation_column.empty()
 progress_slot = simulation_column.empty()
+live_metrics_slot = metrics_column.empty()
 
 if run:
     scenario = TRAFFIC_SCENARIOS[scenario_name].with_overrides(
@@ -416,6 +577,7 @@ if run:
             maximum_safety_supervisor=True,
             necessary_lane_changes_only=True,
             smooth_following=True,
+            capture_trace=True,
         )
 
     for index, frame in enumerate(frames):
@@ -424,12 +586,21 @@ if run:
             (index + 1) / max(len(frames), 1),
             text=f"Autonomy replay • frame {index + 1} of {len(frames)}",
         )
+        if index > 0 and index <= len(result.trace):
+            live_metrics_slot.markdown(
+                road_telemetry_html(
+                    result.trace[index - 1],
+                    target_speed_mps=scenario.target_speed_mps,
+                ),
+                unsafe_allow_html=True,
+            )
         if frame_delay:
             time.sleep(frame_delay)
     progress_slot.empty()
 
     metrics = result.metrics
-    with metrics_column:
+    live_metrics_slot.empty()
+    with live_metrics_slot.container():
         if metrics["collision"]:
             outcome = "COLLISION"
             outcome_color = "#ff5c5c"
@@ -513,7 +684,7 @@ else:
         """,
         unsafe_allow_html=True,
     )
-    with metrics_column:
+    with live_metrics_slot.container():
         st.markdown(
             """
             <div class="guard-card">
@@ -549,3 +720,41 @@ if evaluation_files:
         st.dataframe(evaluation_data, width="stretch")
         if {"seed", "average_speed_mps"}.issubset(evaluation_data.columns):
             st.line_chart(evaluation_data, x="seed", y="average_speed_mps")
+
+if v2_manifest:
+    with st.expander("V2 best-model training record"):
+        stage_rows = [
+            {
+                "Stage": level["scenario"].replace("_", " ").title(),
+                "Training steps": level["training_steps"],
+                "Target success": level["target_success_rate"],
+                "Best observed success": level["best_evaluation"]["success_rate"],
+                "95% lower bound": level["best_evaluation"][
+                    "success_rate_wilson_95_lower"
+                ],
+                "Promoted": level["promoted"],
+            }
+            for level in v2_manifest["levels"]
+        ]
+        st.caption(
+            f"{v2_manifest['total_steps']:,} total training steps · "
+            f"seed {v2_manifest['seed']} · "
+            f"{v2_manifest['observation_mode'].replace('_', ' ')} observations · "
+            f"{v2_manifest['reward_profile'].replace('_', ' ')} reward profile"
+        )
+        st.dataframe(
+            pd.DataFrame(stage_rows).style.format(
+                {
+                    "Target success": "{:.0%}",
+                    "Best observed success": "{:.0%}",
+                    "95% lower bound": "{:.1%}",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+        if not v2_manifest["confidence_target_achieved"]:
+            st.info(
+                "The observed 95% success target was reached, but the confidence-"
+                "qualified target was not: the final 95% lower bound remains below 95%."
+            )

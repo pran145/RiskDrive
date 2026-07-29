@@ -12,6 +12,7 @@ from riskdrive.config import (
     LANE_SAFETY_OBSERVATION_SIZE,
     OBSERVATION_MODES,
     REWARD_PROFILES,
+    SIGNAL_AWARE_OBSERVATION_SIZE,
     TRAFFIC_SCENARIOS,
     RewardWeights,
     TrafficScenario,
@@ -92,6 +93,14 @@ class RiskDriveWrapper(gym.Wrapper):
         surround_ego_with_traffic: bool = False,
         initial_rear_gap_m: float = 30.0,
         rear_vehicle_spacing_m: float = 25.0,
+        signal_hold_steps: int = 5,
+        require_signal_before_lane_change: bool = False,
+        adaptive_speed_assist: bool = False,
+        anticipatory_gap_m: float = 30.0,
+        anticipatory_ttc_s: float = 6.0,
+        recovery_gap_m: float = 35.0,
+        recovery_ttc_s: float = 6.5,
+        recovery_speed_mps: float = 25.0,
     ) -> None:
         super().__init__(env)
         self.reward_weights = reward_weights
@@ -147,6 +156,16 @@ class RiskDriveWrapper(gym.Wrapper):
         self.surround_ego_with_traffic = surround_ego_with_traffic
         self.initial_rear_gap_m = initial_rear_gap_m
         self.rear_vehicle_spacing_m = rear_vehicle_spacing_m
+        self.signal_hold_steps = signal_hold_steps
+        self.require_signal_before_lane_change = require_signal_before_lane_change
+        self.adaptive_speed_assist = adaptive_speed_assist
+        self.anticipatory_gap_m = anticipatory_gap_m
+        self.anticipatory_ttc_s = anticipatory_ttc_s
+        self.recovery_gap_m = recovery_gap_m
+        self.recovery_ttc_s = recovery_ttc_s
+        self.recovery_speed_mps = recovery_speed_mps
+        self.turn_signal = "off"
+        self._turn_signal_steps_remaining = 0
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane: int | None = None
         self.episode_metrics = EpisodeMetrics()
@@ -292,6 +311,8 @@ class RiskDriveWrapper(gym.Wrapper):
         self._roadside_anchor = None
         self._lane_change_cooldown_remaining = 0
         self._lane_change_return_lane = None
+        self.turn_signal = "off"
+        self._turn_signal_steps_remaining = 0
         self._previous_state = self._state()
         self._previous_near_collision = self._previous_state.near_collision
         self._previous_following_gap_violation = (
@@ -472,6 +493,22 @@ class RiskDriveWrapper(gym.Wrapper):
             return lane + 1
         return None
 
+    def _update_turn_signal(self, requested_action: int, actions: dict[str, int]) -> None:
+        """Latch lane-change intent long enough to be visible and observable."""
+
+        if requested_action == actions["LANE_LEFT"]:
+            self.turn_signal = "left"
+            self._turn_signal_steps_remaining = self.signal_hold_steps
+            return
+        if requested_action == actions["LANE_RIGHT"]:
+            self.turn_signal = "right"
+            self._turn_signal_steps_remaining = self.signal_hold_steps
+            return
+        if self._turn_signal_steps_remaining > 0:
+            self._turn_signal_steps_remaining -= 1
+        if self._turn_signal_steps_remaining == 0:
+            self.turn_signal = "off"
+
     def _disciplined_lane_change_guard(
         self,
         action: int,
@@ -559,7 +596,12 @@ class RiskDriveWrapper(gym.Wrapper):
             return actions["IDLE"], "following_gap_hold"
         return action, None
 
-    def _apply_action_guards(self, action: int) -> tuple[int, str | None]:
+    def _apply_action_guards(
+        self,
+        action: int,
+        *,
+        previous_turn_signal: str,
+    ) -> tuple[int, str | None]:
         actions = self._action_map()
         lane = int(self.highway.vehicle.lane_index[2])
         target_lane = self._lane_change_target(action, actions, lane)
@@ -607,6 +649,28 @@ class RiskDriveWrapper(gym.Wrapper):
                     return actions["FASTER"], "open_road_speed_recovery"
                 if action == actions["SLOWER"]:
                     return actions["IDLE"], "unnecessary_brake_rejected"
+
+        if self.adaptive_speed_assist:
+            current = self._state()
+            approaching_hazard = (
+                current.nearest_ahead_gap < self.anticipatory_gap_m
+                or current.time_to_collision < self.anticipatory_ttc_s
+            )
+            if approaching_hazard and current.speed > self.recovery_speed_mps - 0.5:
+                return actions["SLOWER"], "anticipatory_brake"
+            lane_is_clear = (
+                current.nearest_ahead_gap > self.recovery_gap_m
+                and current.time_to_collision > self.recovery_ttc_s
+            )
+            if lane_is_clear and current.speed < self.recovery_speed_mps - 0.5:
+                return actions["FASTER"], "traffic_clear_accelerate"
+
+        if self.require_signal_before_lane_change and target_lane is not None:
+            required_signal = (
+                "left" if action == actions["LANE_LEFT"] else "right"
+            )
+            if previous_turn_signal != required_signal:
+                return actions["IDLE"], "signal_lead_in"
 
         if self.necessary_lane_changes_only and target_lane is not None:
             guarded_action, reason = self._disciplined_lane_change_guard(action, actions)
@@ -692,7 +756,13 @@ class RiskDriveWrapper(gym.Wrapper):
         self, action: int
     ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         requested_action = int(action)
-        effective_action, shield_reason = self._apply_action_guards(requested_action)
+        previous_turn_signal = self.turn_signal
+        actions = self._action_map()
+        self._update_turn_signal(requested_action, actions)
+        effective_action, shield_reason = self._apply_action_guards(
+            requested_action,
+            previous_turn_signal=previous_turn_signal,
+        )
         observation, _native_reward, terminated, truncated, info = self.env.step(
             effective_action
         )
@@ -920,6 +990,13 @@ class RiskDriveWrapper(gym.Wrapper):
             "lane_changes": metrics.background_lane_changes,
             "hard_brakes": metrics.background_hard_brakes,
         }
+        info["turn_signal"] = {
+            "direction": self.turn_signal,
+            "left": self.turn_signal == "left",
+            "right": self.turn_signal == "right",
+            "steps_remaining": self._turn_signal_steps_remaining,
+            "lead_in_required": self.require_signal_before_lane_change,
+        }
         if terminated or truncated:
             episode_metrics = metrics.to_dict(
                 self.policy_frequency,
@@ -941,12 +1018,24 @@ class RiskDriveWrapper(gym.Wrapper):
 class LaneSafetyObservationWrapper(gym.ObservationWrapper):
     """Expose explicit front/rear gaps and closing speeds for every lane."""
 
-    def __init__(self, env: RiskDriveWrapper, max_gap_m: float = 100.0) -> None:
+    def __init__(
+        self,
+        env: RiskDriveWrapper,
+        max_gap_m: float = 100.0,
+        *,
+        include_turn_signals: bool = False,
+    ) -> None:
         super().__init__(env)
         self.max_gap_m = max_gap_m
+        self.include_turn_signals = include_turn_signals
+        observation_size = (
+            SIGNAL_AWARE_OBSERVATION_SIZE
+            if include_turn_signals
+            else LANE_SAFETY_OBSERVATION_SIZE
+        )
         self.observation_space = gym.spaces.Box(
-            low=np.full(LANE_SAFETY_OBSERVATION_SIZE, -1.0, dtype=np.float32),
-            high=np.full(LANE_SAFETY_OBSERVATION_SIZE, 1.0, dtype=np.float32),
+            low=np.full(observation_size, -1.0, dtype=np.float32),
+            high=np.full(observation_size, 1.0, dtype=np.float32),
             dtype=np.float32,
         )
 
@@ -990,8 +1079,15 @@ class LaneSafetyObservationWrapper(gym.ObservationWrapper):
                     float(np.clip(behind_closing / 30.0, -1.0, 1.0)),
                 )
             )
+        if self.include_turn_signals:
+            features.extend(
+                (
+                    float(self.riskdrive.turn_signal == "left"),
+                    float(self.riskdrive.turn_signal == "right"),
+                )
+            )
         result = np.asarray(features, dtype=np.float32)
-        if result.shape != (LANE_SAFETY_OBSERVATION_SIZE,):
+        if result.shape != self.observation_space.shape:
             raise RuntimeError(f"Unexpected lane-safety observation shape: {result.shape}")
         return result
 
@@ -1048,6 +1144,9 @@ def make_env(
             32.0,
             41,
         ).tolist()
+    default_minimum_success_speed_ratio = (
+        0.70 if weights.completion_bonus > 0 else 0.0
+    )
     if render_mode == "rgb_array":
         config["offscreen_rendering"] = True
         config["screen_width"] = 1280
@@ -1064,9 +1163,11 @@ def make_env(
         target_speed_mps=scenario_config.target_speed_mps,
         traffic_speed_range_mps=scenario_config.traffic_speed_range_mps,
         render_camera=render_camera,
-        minimum_success_speed_ratio=0.70
-        if weights.completion_bonus > 0
-        else 0.0,
+        minimum_success_speed_ratio=(
+            scenario_config.minimum_success_speed_ratio
+            if scenario_config.minimum_success_speed_ratio is not None
+            else default_minimum_success_speed_ratio
+        ),
         safety_shield=effective_safety_shield,
         randomize_background_traffic=randomize_background_traffic,
         background_traffic_intensity=background_traffic_intensity,
@@ -1098,7 +1199,12 @@ def make_env(
         ),
         initial_rear_gap_m=30.0,
         rear_vehicle_spacing_m=25.0,
+        require_signal_before_lane_change=observation_mode == "lane_safety_signals",
+        adaptive_speed_assist=scenario_config.adaptive_speed_assist,
     )
-    if observation_mode == "lane_safety":
-        return LaneSafetyObservationWrapper(wrapped)
+    if observation_mode in {"lane_safety", "lane_safety_signals"}:
+        return LaneSafetyObservationWrapper(
+            wrapped,
+            include_turn_signals=observation_mode == "lane_safety_signals",
+        )
     return wrapped

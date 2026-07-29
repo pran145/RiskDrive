@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import sqrt
 from pathlib import Path
 from statistics import fmean, stdev
@@ -13,9 +13,10 @@ from typing import Any
 
 import numpy as np
 
-from riskdrive.agents import DrivingPolicy, SB3Policy
+from riskdrive.agents import DrivingPolicy
 from riskdrive.config import RewardWeights, TrafficScenario
 from riskdrive.environment import make_env
+from riskdrive.telemetry import StepTelemetry, action_name
 
 
 @dataclass
@@ -23,9 +24,18 @@ class EpisodeResult:
     seed: int
     scenario: str
     metrics: dict[str, Any]
+    trace: list[StepTelemetry] = field(default_factory=list)
 
     def flat(self) -> dict[str, Any]:
         return {"seed": self.seed, "scenario": self.scenario, **self.metrics}
+
+
+def resolve_observation_mode(policy: DrivingPolicy, requested_mode: str) -> str:
+    """Resolve auto mode without relying on reload-sensitive class identity."""
+
+    if requested_mode != "auto":
+        return requested_mode
+    return str(getattr(policy, "observation_mode", "kinematics"))
 
 
 def run_episode(
@@ -44,16 +54,13 @@ def run_episode(
     maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
+    capture_trace: bool = False,
 ) -> tuple[EpisodeResult, list[np.ndarray]]:
     """Run exactly one episode and return metrics plus optional RGB frames."""
 
-    resolved_observation_mode = (
-        policy.observation_mode
-        if observation_mode == "auto" and isinstance(policy, SB3Policy)
-        else "kinematics"
-        if observation_mode == "auto"
-        else observation_mode
-    )
+    # Streamlit may reload modules without recreating every existing object.
+    # Capability detection remains reliable when class identity does not.
+    resolved_observation_mode = resolve_observation_mode(policy, observation_mode)
     env = make_env(
         scenario,
         reward_profile,
@@ -70,6 +77,7 @@ def run_episode(
     )
     scenario_name = scenario if isinstance(scenario, str) else scenario.name
     frames: list[np.ndarray] = []
+    trace: list[StepTelemetry] = []
     try:
         observation, _info = env.reset(seed=seed)
         if capture_frames:
@@ -79,12 +87,34 @@ def run_episode(
         final_info: dict[str, Any] = {}
         while not (terminated or truncated):
             action = policy.action(observation, env)
-            observation, _reward, terminated, truncated, final_info = env.step(action)
+            observation, reward, terminated, truncated, final_info = env.step(action)
+            if capture_trace:
+                guard = final_info["safety_shield"]
+                effective_action = int(guard["effective_action"])
+                trace.append(
+                    StepTelemetry(
+                        step=len(trace) + 1,
+                        requested_action=int(guard["requested_action"]),
+                        effective_action=effective_action,
+                        action_name=action_name(effective_action),
+                        reward=float(reward),
+                        state=dict(final_info["riskdrive"]),
+                        reward_components=dict(final_info["reward_components"]),
+                        guard_intervened=bool(guard["intervened"]),
+                        guard_reason=guard["reason"],
+                        turn_signal=str(final_info["turn_signal"]["direction"]),
+                    )
+                )
             if capture_frames:
                 frames.append(env.render())
 
         metrics = final_info["episode_metrics"]
-        return EpisodeResult(seed=seed, scenario=scenario_name, metrics=metrics), frames
+        return EpisodeResult(
+            seed=seed,
+            scenario=scenario_name,
+            metrics=metrics,
+            trace=trace,
+        ), frames
     finally:
         env.close()
 
