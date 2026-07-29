@@ -18,3 +18,5 @@ artifacts/evaluations/*.json
 artifacts/replays/
 artifacts/training/*.csv
 artifacts/training/*.png
+artifacts/merge/*.zip
+artifacts/merge/*.json
