@@ -13,6 +13,10 @@ from highway_env.vehicle.kinematics import Vehicle
 from riskdrive.merge.control import MergeActionController, MergePhase
 from riskdrive.merge.geometry import MergeRoadSpec, build_merge_road_network
 from riskdrive.merge.observation import MergeObservationType
+from riskdrive.merge.reward import (
+    MergeRewardCalculator,
+    MergeTerminalReason,
+)
 from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS, MergeTrafficLevel
 
 
@@ -51,6 +55,7 @@ class MergeTrafficEnv(AbstractEnv):
                 "scaling": 4.5,
                 "show_trajectories": False,
                 "offroad_terminal": True,
+                "training_reward_enabled": False,
             }
         )
         return config
@@ -63,6 +68,7 @@ class MergeTrafficEnv(AbstractEnv):
         self.road_spec = MergeRoadSpec()
         self.active_traffic_level: MergeTrafficLevel | None = None
         self.merge_controller = MergeActionController()
+        self.merge_reward = MergeRewardCalculator()
         super().__init__(config=config, render_mode=render_mode)
 
     def _reset(self) -> None:
@@ -208,6 +214,7 @@ class MergeTrafficEnv(AbstractEnv):
         if not isinstance(observation_type, MergeObservationType):
             raise RuntimeError("MergeTrafficEnv requires MergeObservationType.")
         current_snapshot = observation_type.encoder.snapshot(self)
+        previous_x_m = float(self.vehicle.position[0])
         requested_action = self.action_type.actions[int(action)]
         resolution = self.merge_controller.resolve(
             requested_action,
@@ -236,6 +243,34 @@ class MergeTrafficEnv(AbstractEnv):
         observation = observation_type.observe()
         if self.merge_controller.phase is MergePhase.FAILED:
             terminated = True
+        terminal_reason = self._merge_terminal_reason(
+            truncated=truncated,
+        )
+        reward_enabled = bool(self.config["training_reward_enabled"])
+        if reward_enabled:
+            latest_snapshot = observation_type.last_snapshot
+            if latest_snapshot is None:
+                raise RuntimeError("Merge reward requires a current snapshot.")
+            reward_breakdown = self.merge_reward.calculate(
+                previous=current_snapshot,
+                current=latest_snapshot,
+                longitudinal_progress_m=(
+                    float(self.vehicle.position[0]) - previous_x_m
+                ),
+                decision=resolution.decision,
+                terminal_reason=terminal_reason,
+            )
+            reward = reward_breakdown.total
+            info["merge_reward"] = reward_breakdown.to_dict()
+            if terminal_reason is MergeTerminalReason.SUCCESS:
+                terminated = True
+        else:
+            reward = 0.0
+            info["merge_reward"] = {
+                "enabled": False,
+                "terminal_reason": terminal_reason.value,
+                "total": 0.0,
+            }
         if observation_type.last_snapshot is not None:
             info["merge_observation"] = (
                 observation_type.last_snapshot.to_dict()
@@ -246,6 +281,23 @@ class MergeTrafficEnv(AbstractEnv):
         )
         info["action"] = int(action)
         return observation, reward, terminated, truncated, info
+
+    def _merge_terminal_reason(
+        self,
+        *,
+        truncated: bool,
+    ) -> MergeTerminalReason:
+        if bool(self.vehicle.crashed):
+            return MergeTerminalReason.COLLISION
+        if not bool(self.vehicle.on_road):
+            return MergeTerminalReason.OFF_ROAD
+        if self.merge_controller.phase is MergePhase.COMPLETE:
+            return MergeTerminalReason.SUCCESS
+        if self.merge_controller.phase is MergePhase.FAILED:
+            return MergeTerminalReason.MISSED_TAPER
+        if truncated:
+            return MergeTerminalReason.TIME_LIMIT
+        return MergeTerminalReason.RUNNING
 
     def _is_terminated(self) -> bool:
         return bool(
@@ -287,7 +339,9 @@ class MergeTrafficEnv(AbstractEnv):
                     bool(getattr(vehicle, "riskdrive_merge_flow", False))
                     for vehicle in self.road.vehicles
                 ),
-                "training_reward_enabled": False,
+                "training_reward_enabled": bool(
+                    self.config["training_reward_enabled"]
+                ),
                 "merge_control": self.merge_controller.telemetry(
                     elapsed_s=float(self.time),
                     x_m=x_m,
