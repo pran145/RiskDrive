@@ -93,6 +93,9 @@ class TrafficScenario:
     target_speed_mps: float = 25.0
     initial_lane_id: int | None = None
     traffic_speed_range_mps: tuple[float, float] | None = None
+    controlled_speed_targets_mps: tuple[float, ...] | None = None
+    minimum_success_speed_ratio: float | None = None
+    adaptive_speed_assist: bool = False
     other_vehicles_type: str = "highway_env.vehicle.behavior.IDMVehicle"
     description: str = ""
 
@@ -166,6 +169,21 @@ TRAFFIC_SCENARIOS: dict[str, TrafficScenario] = {
         traffic_speed_range_mps=(20.0, 29.0),
         description="Held-out-style one-way flow with dense, varied traffic.",
     ),
+    "flow_overload": TrafficScenario(
+        name="flow_overload",
+        vehicles_count=45,
+        vehicles_density=1.55,
+        duration_seconds=60,
+        target_speed_mps=25.0,
+        initial_lane_id=1,
+        traffic_speed_range_mps=(16.0, 30.0),
+        controlled_speed_targets_mps=(15.0, 20.0, 25.0, 30.0),
+        minimum_success_speed_ratio=0.65,
+        adaptive_speed_assist=True,
+        description=(
+            "Extreme one-way congestion with tight spacing and large speed differences."
+        ),
+    ),
     "dense": TrafficScenario(
         name="dense",
         vehicles_count=30,
@@ -222,8 +240,13 @@ FLOW_PROMOTION_THRESHOLDS: dict[str, float] = {
 # New curriculum runs use the safety-focused, same-direction progression.
 CURRICULUM_LEVELS = FLOW_CURRICULUM_LEVELS
 
-OBSERVATION_MODES: tuple[str, ...] = ("kinematics", "lane_safety")
+OBSERVATION_MODES: tuple[str, ...] = (
+    "kinematics",
+    "lane_safety",
+    "lane_safety_signals",
+)
 LANE_SAFETY_OBSERVATION_SIZE = 19
+SIGNAL_AWARE_OBSERVATION_SIZE = LANE_SAFETY_OBSERVATION_SIZE + 2
 
 
 def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
@@ -266,5 +289,10 @@ def highway_config(scenario: TrafficScenario) -> dict[str, Any]:
             "type": "DiscreteMetaAction",
             "longitudinal": True,
             "lateral": True,
+            **(
+                {"target_speeds": scenario.controlled_speed_targets_mps}
+                if scenario.controlled_speed_targets_mps is not None
+                else {}
+            ),
         },
     }
