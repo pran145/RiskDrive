@@ -437,20 +437,28 @@ with st.sidebar:
         key="riskdrive_seed",
     )
     frame_delay = st.slider("Replay delay", 0.0, 0.15, 0.03, 0.01)
+    traffic_vehicle_count = st.slider(
+        "Surrounding cars",
+        min_value=20,
+        max_value=50,
+        value=50,
+        step=1,
+        help="Choose the exact number of randomized surrounding vehicles.",
+    )
     traffic_intensity = st.slider(
-        "Overload traffic stress",
-        min_value=3.0,
+        "Traffic stress",
+        min_value=1.0,
         max_value=5.0,
         value=DEFAULT_TRAFFIC_STRESS_MULTIPLIER,
         step=0.5,
         help=(
-            "Every setting uses at least 50 cars. Higher values increase "
-            "lane-change pressure and braking frequency, force, and duration."
+            "Higher values increase lane-change pressure and braking "
+            "frequency, force, and duration."
         ),
     )
     st.warning(
-        f"{traffic_intensity:.1f}× OVERLOAD MODE: every seed runs with at least "
-        "50 surrounding cars and extreme randomized traffic."
+        f"TRAFFIC TEST: {traffic_vehicle_count} surrounding cars at "
+        f"{traffic_intensity:.1f}× randomized stress."
     )
     safety_shield = st.checkbox(
         "Maximum-safety supervisor",
@@ -569,7 +577,7 @@ telemetry_columns[1].metric("Scenario", scenario_name.replace("_", " ").title())
 telemetry_columns[2].metric("Lane policy", lane_strategy_label)
 telemetry_columns[3].metric(
     "Traffic stress",
-    f"{traffic_intensity:.1f}× / 50+ cars",
+    f"{traffic_intensity:.1f}× / {traffic_vehicle_count} cars",
 )
 
 if agent_name == "selfdrivev2.zip" and v2_manifest:
@@ -619,6 +627,7 @@ if lane_change_strategy == "manual":
             randomize_background_traffic=True,
             background_traffic_intensity=float(traffic_intensity),
             background_vehicle_overload=True,
+            background_vehicle_count=int(traffic_vehicle_count),
             maximum_safety_supervisor=True,
             necessary_lane_changes_only=True,
             smooth_following=True,
@@ -732,6 +741,7 @@ elif run:
             randomize_background_traffic=True,
             background_traffic_intensity=float(traffic_intensity),
             background_vehicle_overload=True,
+            background_vehicle_count=int(traffic_vehicle_count),
             maximum_safety_supervisor=True,
             necessary_lane_changes_only=True,
             smooth_following=True,
@@ -767,14 +777,8 @@ if result is not None:
         elif metrics["collision"]:
             outcome = "COLLISION"
             outcome_color = "#ff5c5c"
-        elif metrics["following_gap_violations"] > 0:
-            outcome = "SAFETY LIMIT REACHED"
-            outcome_color = "#ffb347"
-        elif not metrics["success"]:
-            outcome = "PERFORMANCE LIMIT REACHED"
-            outcome_color = "#ffb347"
         else:
-            outcome = "DRIVE COMPLETE"
+            outcome = "SUCCESS — NO COLLISION"
             outcome_color = "#35d07f"
         st.markdown(
             f"""
@@ -784,6 +788,16 @@ if result is not None:
             </div>
             """,
             unsafe_allow_html=True,
+        )
+        collision_free_status = (
+            "In progress"
+            if manual_session is not None and not manual_session.finished
+            else ("Yes" if metrics["success"] else "No")
+        )
+        st.metric("Collision-free success", collision_free_status)
+        st.metric(
+            "Flow-adjusted result",
+            "Pass" if metrics["flow_adjusted_success"] else "Needs improvement",
         )
         st.metric("Average speed", f'{metrics["average_speed_mps"]:.1f} m/s')
         st.metric(
@@ -829,8 +843,10 @@ if result is not None:
             metrics["routine_supervisor_interventions"],
         )
         st.caption(
-            "Dangerous rescues prevent an imminent unsafe action; routine corrections "
-            "enforce flow, following distance, and the selected lane strategy."
+            "Success means completing without a collision. Flow-adjusted result "
+            "separately checks speed opportunity. Dangerous rescues prevent an "
+            "imminent unsafe action; routine corrections enforce flow, following "
+            "distance, and the selected lane strategy."
         )
     with st.expander("Episode telemetry"):
         st.dataframe(pd.DataFrame([result.flat()]), width="stretch")
@@ -864,7 +880,7 @@ else:
         st.metric("Lane changes", lane_guard_description)
         st.metric(
             "Traffic behavior",
-            f"{traffic_intensity:.1f}× stress • 50+ cars",
+            f"{traffic_intensity:.1f}× stress • {traffic_vehicle_count} cars",
         )
     if not model_files:
         metrics_column.warning(

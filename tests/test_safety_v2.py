@@ -410,6 +410,33 @@ def test_background_vehicle_overload_applies_to_a_light_flow_seed() -> None:
         env.close()
 
 
+def test_background_vehicle_count_overrides_overload_default() -> None:
+    env = make_env(
+        "flow_easy",
+        "safety_v2",
+        randomize_background_traffic=True,
+        background_traffic_intensity=1.0,
+        background_vehicle_overload=True,
+        background_vehicle_count=20,
+    )
+    try:
+        _observation, _info = env.reset(seed=12_345)
+        background = [
+            vehicle
+            for vehicle in env.highway.road.vehicles
+            if vehicle is not env.highway.vehicle
+        ]
+
+        assert len(background) == 20
+        assert all(
+            isinstance(vehicle, RandomTrafficVehicle)
+            and vehicle.traffic_intensity == 1.0
+            for vehicle in background
+        )
+    finally:
+        env.close()
+
+
 def test_random_background_lane_change_uses_an_adjacent_lane() -> None:
     env = make_env(
         "flow_easy",
@@ -1222,7 +1249,7 @@ def test_denied_lane_return_falls_back_to_smooth_braking() -> None:
         env.close()
 
 
-def test_success_requires_minimum_average_speed_when_configured() -> None:
+def test_collision_free_success_is_separate_from_flow_requirement() -> None:
     metrics = EpisodeMetrics(steps=10, speed_sum=100, collision=False)
 
     result = metrics.to_dict(
@@ -1232,7 +1259,30 @@ def test_success_requires_minimum_average_speed_when_configured() -> None:
     )
 
     assert result["speed_requirement_met"] is False
+    assert result["success"] is True
+    assert result["flow_adjusted_success"] is False
+
+
+def test_collision_prevents_both_success_measurements() -> None:
+    metrics = EpisodeMetrics(steps=10, speed_sum=200, collision=True)
+
+    result = metrics.to_dict(policy_frequency=5, horizon_completed=True)
+
     assert result["success"] is False
+    assert result["flow_adjusted_success"] is False
+
+
+def test_no_collision_counts_as_success_before_flow_qualification() -> None:
+    metrics = EpisodeMetrics(steps=5, speed_sum=25, collision=False)
+
+    result = metrics.to_dict(
+        policy_frequency=5,
+        horizon_completed=False,
+        minimum_success_speed_mps=17.5,
+    )
+
+    assert result["success"] is True
+    assert result["flow_adjusted_success"] is False
 
 
 def test_gridlock_low_speed_can_complete_when_every_step_is_traffic_limited() -> None:

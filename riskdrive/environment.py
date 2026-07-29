@@ -1122,6 +1122,7 @@ def make_env(
     randomize_background_traffic: bool = False,
     background_traffic_intensity: float = 1.0,
     background_vehicle_overload: bool = False,
+    background_vehicle_count: int | None = None,
     maximum_safety_supervisor: bool = False,
     necessary_lane_changes_only: bool = False,
     smooth_following: bool = False,
@@ -1152,11 +1153,16 @@ def make_env(
                 f"simulation_frequency ({simulation_frequency})"
             )
         config["policy_frequency"] = policy_frequency_hz
+    if background_vehicle_count is not None:
+        if background_vehicle_count < 1:
+            raise ValueError("background_vehicle_count must be positive")
+        config["vehicles_count"] = int(background_vehicle_count)
     if background_vehicle_overload:
-        config["vehicles_count"] = max(
-            int(config["vehicles_count"]),
-            OVERLOAD_BACKGROUND_VEHICLES,
-        )
+        if background_vehicle_count is None:
+            config["vehicles_count"] = max(
+                int(config["vehicles_count"]),
+                OVERLOAD_BACKGROUND_VEHICLES,
+            )
         config["vehicles_density"] = max(
             float(config["vehicles_density"]),
             OVERLOAD_VEHICLE_DENSITY,

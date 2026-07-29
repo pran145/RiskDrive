@@ -19,9 +19,10 @@ replay-buffer learning, held-out curriculum promotion tests, fixed-seed final
 evaluation, overload stress testing, and an interactive dashboard. The strongest
 verified unshielded model completed 928 of 1,000 unseen challenge episodes
 successfully. A later five-million-step stress run maintained a 95% non-collision
-rate at 5× traffic but achieved only 2% full task success, demonstrating why
-autonomous-driving performance must be evaluated with safety, flow, comfort,
-and statistical confidence—not a single “accuracy” number.
+rate at 5× traffic, which is now reported as 95% primary success, but achieved
+only 2% flow-adjusted success. This demonstrates why autonomous-driving
+performance must be evaluated with safety, flow, comfort, and statistical
+confidence—not a single “accuracy” number.
 
 ## Accuracy note before presenting
 
@@ -35,8 +36,9 @@ Use these claims exactly:
   interval was approximately **91.0%–94.2%**.
 - The V5 model received **5,000,000 additional training steps**, with
   1,000,000 steps at each traffic level from 1× through 5×.
-- At 5× traffic, V5 had a **95% non-collision rate**, but only **2% full task
-  success**. Non-collision and task success are not the same measurement.
+- At 5× traffic, V5 had **95% collision-free success**, but only **2%
+  flow-adjusted success**. Primary success means no collision; traffic-flow
+  qualification is reported separately.
 - The previously quoted **28%** result is not supported by a saved evaluation
   report in the current repository. The defensible saved baseline is 53%.
   Only mention 28% as an informal early-development observation if the original
@@ -519,7 +521,7 @@ that curriculum alone caused the entire improvement.
 
 **Five million additional training steps**
 
-| Stress | Cars | Steps | Full success | Non-collision |
+| Stress | Cars | Steps | Flow-adjusted | Success |
 |---:|---:|---:|---:|---:|
 | 1× | 2 | 1,000,000 | 100% | 100% |
 | 2× | 12 | 1,000,000 | 100% | 100% |
@@ -533,17 +535,18 @@ that curriculum alone caused the entire improvement.
 
 A dual-line chart across 1×–5×:
 
-- Green line: non-collision rate
-- Blue line: full task success
+- Green line: collision-free success rate
+- Blue line: flow-adjusted success
 
 ### Speaker notes
 
 V5 was a stress experiment rather than a success claim. It forced the model
 through one million steps at each traffic level, even when an intermediate
 promotion gate failed. The model remained collision-free in 95% of the 5×
-evaluation episodes, but full success collapsed as the environment became
-overloaded. The manifest correctly records that the model did not complete all
-qualification gates.
+evaluation episodes, which is the revised primary success definition. Its
+flow-adjusted result collapsed as the environment became overloaded. The
+manifest correctly records that the model did not complete all qualification
+gates.
 
 ### Evidence
 
@@ -551,17 +554,17 @@ qualification gates.
 
 ---
 
-## Slide 15 — “Did not crash” is necessary, but it is not full success
+## Slide 15 — Primary success measures collision avoidance
 
 ### On-slide text
 
 **At 5× stress:**
 
-**95% non-collision**
+**95% success**
 
 but
 
-**2% full task success**
+**2% flow-adjusted success**
 
 Why?
 
@@ -572,18 +575,18 @@ Why?
 
 ### Suggested visual
 
-Two very different bars: a tall green 95% “non-collision” bar and a short blue
-2% “full success” bar.
+Two very different bars: a tall green 95% “collision-free success” bar and a
+short blue 2% “flow-adjusted success” bar.
 
 ### Speaker notes
 
-This distinction is one of the most important lessons from the project. If
-success meant only “did not collide,” a car could stop or behave inefficiently
-and still receive a perfect score. RiskDrive also evaluates whether the agent
-maintains reasonable traffic flow when a safe opportunity exists and whether it
-respects the following buffer. At extreme density, safe movement becomes much
-harder, and the simulator may create traffic conditions where both safety and
-flow cannot be maintained. This is why a single “accuracy” value is not enough.
+The primary success definition is intentionally simple: an episode succeeds if
+it records no collision. RiskDrive separately reports flow-adjusted success so
+a car that stops or behaves inefficiently is not mistaken for a complete
+driving solution. That secondary metric evaluates whether the agent maintains
+reasonable traffic flow when a safe opportunity exists. At extreme density,
+safe movement becomes much harder. This is why a single “accuracy” value is not
+enough.
 
 ---
 
@@ -703,17 +706,17 @@ through a command queue, and use the web interface only for input and rendering.
 - Explicit lane-risk observations and collision-focused rewards improved the
   learning signal.
 - Seeded evaluation and confidence intervals prevented inflated claims.
-- The 5× stress test showed that **95% non-collision is not the same as 95%
-  successful driving**.
+- The 5× stress test achieved **95% collision-free success**, while the
+  separate flow-adjusted result was only 2%.
 
 **Conclusion:** Curriculum learning is promising, but safety must be measured
 with multiple metrics and increasingly difficult tests.
 
 ### Suggested visual
 
-Place “92.8% raw-policy success” and “95% non-collision at 5×” as two separate
-large numbers with distinct labels. Under them, write: “Different questions,
-different metrics.”
+Place “92.8% V2 collision-free success” and “95% V5 collision-free success at
+5×” as two separate large numbers. Under V5, add “2% flow-adjusted” to show why
+the secondary performance metric still matters.
 
 ### Speaker notes
 
@@ -887,7 +890,8 @@ V5 completed the planned exposure to every traffic level, but
 At 5× stress:
 
 - Collision rate: 5%
-- Full success: 2%
+- Collision-free success: 95%
+- Flow-adjusted success: 2%
 - Average speed: 15.33 m/s
 - Near-collisions: 0.29 per episode
 - Following-gap violations: 0.72 per episode
@@ -895,8 +899,9 @@ At 5× stress:
 - Speed-opportunity compliance: 41.4%
 - Dangerous supervisor interventions: 14.295 per episode
 
-Therefore, V5 should be described as a **stress-trained research checkpoint**,
-not a qualified 95%-success model.
+Therefore, V5 achieved the revised 95% collision-free success definition but
+should still be described as a **stress-trained research checkpoint**, not a
+flow-qualified autonomous-driving solution.
 
 ---
 
@@ -946,18 +951,23 @@ collision or the time horizon.
 
 ## 4. Is 92.8% “accuracy”?
 
-More precisely, it is the episode success rate: 928 of 1,000 simulated episodes
-met the success definition. Classification accuracy is not the correct term.
+More precisely, it is the collision-free episode success rate: 928 of 1,000
+simulated episodes recorded no collision. Classification accuracy is not the
+correct term.
 
 ## 5. Did the model reach 95%?
 
-No. The verified 1,000-seed raw-policy success rate was 92.8%, and its 95%
-confidence interval was approximately 91.0%–94.2%.
+The V2 raw policy did not: its verified 1,000-seed success rate was 92.8%, with
+a 95% confidence interval of approximately 91.0%–94.2%. V5 recorded 95%
+collision-free success in its 200-episode 5× stress evaluation, but only 2%
+flow-adjusted success and therefore did not pass the broader qualification
+gates.
 
-## 6. Why did the 5× model have 95% non-collision but 2% success?
+## 6. Why did the 5× model have 95% success but 2% flow-adjusted success?
 
-Many episodes avoided collision but failed speed-opportunity or following-gap
-requirements. Non-collision is only one part of successful driving.
+Primary success now means no collision. Many of those successful episodes still
+failed speed-opportunity requirements, so the separate flow-adjusted result was
+only 2%.
 
 ## 7. Does the dashboard prove the raw model is safe?
 

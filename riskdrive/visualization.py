@@ -273,7 +273,10 @@ class TrainingVisualizer(BaseCallback):
         if not self.records:
             for axis, title in (
                 (reward_axis, "Episode return"),
-                (outcome_axis, "Rolling success and collision rate"),
+                (
+                    outcome_axis,
+                    "Rolling collision-free success and collision rate",
+                ),
                 (safety_axis, "Rolling safety events"),
             ):
                 axis.text(

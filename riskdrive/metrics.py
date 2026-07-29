@@ -128,9 +128,7 @@ class EpisodeMetrics:
             "collision": self.collision,
             "horizon_completed": horizon_completed,
             "speed_requirement_met": speed_requirement_met,
-            "success": horizon_completed
-            and not self.collision
-            and speed_requirement_met,
+            "success": not self.collision,
             "flow_adjusted_success": horizon_completed
             and not self.collision
             and speed_requirement_met,

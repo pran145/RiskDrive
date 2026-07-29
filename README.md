@@ -70,12 +70,14 @@ level records are provenance only and no longer identify retained files.
 - A Streamlit replay and results dashboard.
 
 In HighwayEnv there is no fixed geographic destination. RiskDrive defines
-**success** as surviving the configured episode horizon without a collision
-while maintaining adequate speed whenever a safe traffic opportunity exists.
-Low speed is accepted when the current lane is blocked within 30 m and neither
-adjacent lane has both the required safety margins and a meaningful advantage.
-This prevents gridlock from being scored as a failure without allowing a model
-to earn success by stopping on an open road.
+**success** as an episode with no recorded collision. The separate
+**flow-adjusted success** metric additionally requires completing the horizon
+and maintaining adequate speed whenever a safe traffic opportunity exists. Low
+speed is accepted by the flow metric when the current lane is blocked within
+30 m and neither adjacent lane has both the required safety margins and a
+meaningful advantage. This keeps the primary safety result easy to interpret
+without hiding whether a collision-free model stopped unnecessarily on an open
+road.
 
 ## Project structure
 
@@ -210,7 +212,7 @@ The live window contains:
 - the car's current simulated traffic situation;
 - the raw DQN Huber loss and its smoothed loss curve;
 - episode return and its rolling mean;
-- rolling success and collision rates; and
+- rolling collision-free success and collision rates; and
 - rolling near-collision and hard-braking counts.
 
 The display updates every 1,000 environment steps by default, avoiding the large
@@ -655,20 +657,20 @@ reproduces the same traffic events, and each replay reports background lane
 changes and hard brakes separately from the ego vehicle's metrics.
 Individual cars draw from wider event-rate, braking-duration, and braking-force
 ranges so the timing and severity vary noticeably between surrounding drivers.
-Dashboard replays now run a **3×–5× overload test** for every seed and every
-same-direction scenario, defaulting to 5×. The environment creates at least 50
-surrounding cars at high density and scales each randomized driver's event
-pressure and braking severity with the selected level. Explicit safety gaps
-still apply to surrounding-car lane changes and hard brakes. This is intended
-to probe failure limits, not represent ordinary highway driving.
-If an episode completes but falls below the 5 m bumper buffer, the dashboard
-shows an orange **SAFETY LIMIT REACHED** state instead of labeling the replay
-fully safe.
-The dashboard reports traffic-limited time, open-road speed compliance, and
-avoidable slow steps. If it avoids a collision but drives too slowly while a
-safe path is available, the dashboard shows **PERFORMANCE LIMIT REACHED**.
-Driving slowly because all safe options are blocked is treated as correct
-congestion-following behavior.
+Dashboard replays provide an exact **20–50 surrounding-car** slider and an
+independent **1×–5× traffic-stress** slider, defaulting to 50 cars at 5×.
+Traffic remains high-density in overload mode, while the stress setting scales
+each randomized driver's event pressure and braking severity. Explicit safety
+gaps still apply to surrounding-car lane changes and hard brakes. The highest
+settings are intended to probe failure limits, not represent ordinary highway
+driving.
+Any completed result without a collision displays a green **SUCCESS — NO
+COLLISION** state. Entering the 5 m bumper buffer, driving slowly, or missing a
+flow opportunity no longer changes the primary result to orange. The dashboard
+still reports closest gap, sub-1-car gap events, traffic-limited time, open-road
+speed compliance, avoidable slow steps, and flow-adjusted success as diagnostic
+measurements. Driving slowly because all safe options are blocked is treated as
+correct congestion-following behavior.
 It also reports the number of vehicles that began ahead of and behind the ego,
 plus the number assigned a safe rear catch-up profile, making the
 surrounding-traffic test directly visible.
