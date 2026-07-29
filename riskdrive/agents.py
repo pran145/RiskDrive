@@ -7,7 +7,10 @@ from typing import Any, Protocol
 
 from stable_baselines3 import DQN
 
-from riskdrive.config import LANE_SAFETY_OBSERVATION_SIZE
+from riskdrive.config import (
+    LANE_SAFETY_OBSERVATION_SIZE,
+    SIGNAL_AWARE_OBSERVATION_SIZE,
+)
 
 LANE_CHANGE_STRATEGIES: tuple[str, ...] = (
     "last_resort",
@@ -44,6 +47,8 @@ class SB3Policy:
         """Infer the environment observation mode expected by the saved model."""
 
         shape = tuple(self.model.observation_space.shape)
+        if shape == (SIGNAL_AWARE_OBSERVATION_SIZE,):
+            return "lane_safety_signals"
         if shape == (LANE_SAFETY_OBSERVATION_SIZE,):
             return "lane_safety"
         return "kinematics"

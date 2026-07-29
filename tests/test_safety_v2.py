@@ -19,6 +19,7 @@ from riskdrive.config import (
     SAFETY_CURRICULUM_LEVELS,
     SAFETY_CURRICULUM_STRESS,
     SAFETY_PROMOTION_THRESHOLDS,
+    SIGNAL_AWARE_OBSERVATION_SIZE,
     TRAFFIC_SCENARIOS,
 )
 from riskdrive.environment import (
@@ -26,7 +27,7 @@ from riskdrive.environment import (
     OVERLOAD_VEHICLE_DENSITY,
     make_env,
 )
-from riskdrive.evaluation import wilson_interval
+from riskdrive.evaluation import resolve_observation_mode, wilson_interval
 from riskdrive.interactive import ManualDriveSession
 from riskdrive.metrics import EpisodeMetrics
 from riskdrive.traffic import RandomTrafficVehicle
@@ -446,6 +447,62 @@ def test_model_observation_mode_is_inferred_from_saved_space() -> None:
     policy = SB3Policy(model)  # type: ignore[arg-type]
 
     assert policy.observation_mode == "lane_safety"
+
+
+def test_signal_aware_observation_exposes_left_and_right_intent() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        observation_mode="lane_safety_signals",
+    )
+    try:
+        observation, _info = env.reset(seed=10_000)
+        assert observation.shape == (SIGNAL_AWARE_OBSERVATION_SIZE,)
+        assert observation[-2:].tolist() == [0.0, 0.0]
+
+        actions = env.unwrapped.action_type.actions_indexes
+        observation, _reward, _terminated, _truncated, info = env.step(
+            actions["LANE_LEFT"]
+        )
+
+        assert observation[-2:].tolist() == [1.0, 0.0]
+        assert info["turn_signal"]["direction"] == "left"
+        assert info["safety_shield"]["reason"] == "signal_lead_in"
+    finally:
+        env.close()
+
+
+def test_signal_aware_model_observation_mode_is_inferred() -> None:
+    model = SimpleNamespace(
+        observation_space=SimpleNamespace(shape=(SIGNAL_AWARE_OBSERVATION_SIZE,))
+    )
+    policy = SB3Policy(model)  # type: ignore[arg-type]
+
+    assert policy.observation_mode == "lane_safety_signals"
+
+
+def test_auto_observation_mode_uses_capability_not_class_identity() -> None:
+    reloaded_policy = SimpleNamespace(observation_mode="lane_safety_signals")
+
+    assert (
+        resolve_observation_mode(reloaded_policy, "auto")  # type: ignore[arg-type]
+        == "lane_safety_signals"
+    )
+
+
+def test_v2_lane_safety_shape_remains_checkpoint_compatible() -> None:
+    env = make_env(
+        "same_direction_flow",
+        "safety_v2",
+        observation_mode="lane_safety",
+    )
+    try:
+        observation, _info = env.reset(seed=10_000)
+
+        assert observation.shape == (LANE_SAFETY_OBSERVATION_SIZE,)
+        assert observation.shape != (SIGNAL_AWARE_OBSERVATION_SIZE,)
+    finally:
+        env.close()
 
 
 def test_safety_shield_rejects_lane_change_into_close_vehicle() -> None:

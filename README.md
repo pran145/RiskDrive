@@ -438,6 +438,33 @@ training provenance in
 depends on the recorded 95% success and safety gates and the separate final
 1,000-seed evaluation; the V5 name is not itself a safety guarantee.
 
+### Train with left/right signal intent
+
+`lane_safety_signals` extends the lane-safety observation with left- and
+right-signal state. A lane-change request first activates the matching signal;
+the environment executes the maneuver only after a signaled lead-in step. This
+gives the DQN observable short-term intent without changing its five driving
+actions.
+
+Train this as a new model:
+
+```bash
+python -m riskdrive.train \
+  --mode curriculum \
+  --curriculum-kind flow \
+  --profile safety_v2 \
+  --observation-mode lane_safety_signals \
+  --seed 46 \
+  --run-name selfdrivev3_signals_seed46 \
+  --save-replay-buffer \
+  --visualize
+```
+
+The V2 checkpoint expects 19 observation features, while signal-aware models
+expect 21. Do not pass `selfdrivev2.zip` to `--resume-model` with
+this observation mode. Keep V2 as the comparison baseline and qualify the new
+model on the same held-out seeds before claiming an improvement.
+
 ### Continue a model
 
 The older balanced model expects the original kinematics observation. It can be
@@ -651,6 +678,30 @@ before the green ego vehicle leaves the frame. DQN observations remain
 ego-relative because relative closing speed is necessary for collision
 avoidance; the camera change does not alter model inputs or invalidate saved
 models.
+
+For an out-of-distribution congestion stress test, select `flow_overload` in
+the dashboard. It uses 45 surrounding vehicles, 1.55 density, background speeds
+from 16–30 m/s, and a 60-second horizon. It is intentionally harder than the
+training curriculum and should not be mixed into training-time promotion data.
+The overload configuration adds 15 and 20 m/s emergency speed targets plus an
+adaptive assist that brakes at a sub-30 m front gap or sub-6-second TTC, then
+recovers toward 25 m/s after clearance returns. Assist interventions are
+recorded in telemetry. Congestion completion requires a collision-free horizon
+and at least 65% of target speed (16.25 m/s average).
+
+Evaluate a saved model on reproducible overload seeds with:
+
+```bash
+python -m riskdrive.evaluate \
+  --agent model \
+  --model artifacts/models/selfdrivev3_signals_400k_seed46_best.zip \
+  --profile safety_v2 \
+  --scenario flow_overload \
+  --episodes 100 \
+  --seed-start 80000 \
+  --observation-mode auto \
+  --output artifacts/evaluations/selfdrivev3_flow_overload
+```
 
 To load the included model directly:
 
