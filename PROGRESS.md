@@ -1,7 +1,58 @@
 # RiskDrive — Progress Notes
 
-Status as of 2026-07-27. Working branch: `feature/live-visualization`
+Status as of 2026-07-28. Working branch: `feature/live-visualization`
 (pushed to `origin`, based on `origin/main`).
+
+## 2026-07-28 update
+
+- **Merged `origin/codex/training-visualization`** into this branch
+  (teammate's same-direction traffic flow work, `safety_v2` guarded
+  autonomy, `riskdrive/visualization.py`, disciplined lane-change
+  tuning). Two merge conflicts resolved: `riskdrive/evaluation.py`
+  (combined import lists) and `riskdrive/train.py` (kept the
+  teammate's `best_attempt`/`best_checkpoint` selection logic, which
+  downstream code depends on, plus this session's `completed_at`
+  timestamp + per-level `progress_level{N}_{scenario}.json` write).
+  All 23 tests pass post-merge.
+- Ran a curriculum training experiment
+  (`artifacts/models/curriculum_balanced_seed42_extended`, legacy
+  empty/light/moderate curriculum, not the teammate's flow
+  curriculum): promoted through `empty` (80% success) and `light`
+  (93% success), then **collapsed on `moderate`** — success rate fell
+  from 47% to 6.7% over 5 blocks instead of improving. Curriculum
+  training on this reward/scenario combo does not reliably recover
+  once it destabilizes at a harder level; not yet root-caused (open
+  question: catastrophic forgetting vs. reward instability vs.
+  learning-rate/schedule issue at that difficulty jump).
+- Imported and evaluated the teammate's `selfdrivev2_seed45_best.zip`
+  (completed all 5 levels of the flow curriculum, 1.6M steps): 93%
+  success / 7% collision on held-out `flow_challenge` (just short of
+  its own 95% target), with notably high lane-change (44/ep) and
+  hard-brake (31/ep) counts — works, but drives aggressively/reactively
+  rather than smoothly.
+- **Dashboard (`dashboard/app.py`)**: replays now capture HighwayEnv's
+  physics sub-step frames (15fps motion instead of 5fps), show a live
+  reward chart synced to playback, and have a seed-randomize button.
+  Simulation still runs to completion before playback starts (a true
+  live per-step render was tried and reverted — pre-computed playback
+  looked smoother).
+- **New scenario**: `flow_overload` in `riskdrive/config.py` — 90
+  vehicles, density 2.0 on a 3-lane road, deliberately beyond any
+  trained curriculum. `selfdrivev2_seed45_best` collapses to 0%
+  success / 100% collision here (~10s avg episode length before
+  crashing). Root cause discussed but not fixed: the reward
+  function's `speed_deficit` term penalizes falling below target
+  speed with no matching reward for proactively opening a safe gap,
+  so the policy has no incentive to slow down early enough for
+  gridlock density. If picked back up: try a reward-profile variant
+  with a lower `speed_deficit` weight and higher `near_collision`
+  weight, and/or force `safety_shield` on by default at this density,
+  rather than retraining the existing model directly into it (risk of
+  repeating the `moderate`-level collapse above).
+- Teammate (whoever owns `codex/training-visualization`) is
+  reportedly building a further improved model in parallel — check
+  with them before starting new training runs to avoid duplicate/
+  conflicting work.
 
 ## Done
 
