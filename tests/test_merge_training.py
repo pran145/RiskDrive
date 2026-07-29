@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 
+import torch
+
 from riskdrive.merge.training import (
     MergeDQNSettings,
     MergeLearnedEpisodeResult,
     MergeLearnedSummary,
+    behavior_clone_merge_dqn,
     build_merge_dqn,
     make_merge_vector_env,
     prefill_merge_replay,
@@ -59,6 +62,68 @@ def test_rule_demonstrations_prefill_replay_without_training() -> None:
         env.close()
 
 
+def test_failed_demonstrations_can_be_excluded_from_replay() -> None:
+    env = make_merge_vector_env(
+        "merge_extreme",
+        seed=7,
+        observation_version="v2",
+    )
+    try:
+        model = build_merge_dqn(env, seed=7)
+
+        summary = prefill_merge_replay(
+            model,
+            traffic_level="merge_extreme",
+            seeds=(0,),
+            observation_version="v2",
+            successful_only=True,
+        )
+
+        assert summary.episodes == 1
+        assert summary.successes in {0, 1}
+        if summary.successes:
+            assert summary.transitions > 0
+        else:
+            assert summary.transitions == 0
+        assert model.replay_buffer.size() == summary.transitions
+    finally:
+        env.close()
+
+
+def test_behavior_cloning_updates_fresh_q_network() -> None:
+    env = make_merge_vector_env(
+        "merge_easy",
+        seed=7,
+        observation_version="v2",
+    )
+    try:
+        model = build_merge_dqn(env, seed=7)
+        prefill_merge_replay(
+            model,
+            traffic_level="merge_easy",
+            seeds=(101,),
+            observation_version="v2",
+            successful_only=True,
+        )
+        before = {
+            name: parameter.detach().clone()
+            for name, parameter in model.q_net.named_parameters()
+        }
+
+        loss = behavior_clone_merge_dqn(
+            model,
+            epochs=2,
+            batch_size=64,
+        )
+
+        assert loss is not None
+        assert loss > 0.0
+        assert any(
+            not torch.equal(before[name], parameter)
+            for name, parameter in model.q_net.named_parameters()
+        )
+    finally:
+        env.close()
 def test_short_training_saves_isolated_model_and_manifest(tmp_path) -> None:
     settings = MergeDQNSettings(
         buffer_size=100,
@@ -79,6 +144,7 @@ def test_short_training_saves_isolated_model_and_manifest(tmp_path) -> None:
 
     assert model.num_timesteps == 8
     assert result.completed_steps == 8
+    assert result.observation_version == "v1"
     assert result.model_path.is_file()
     assert result.report_path.is_file()
     report = json.loads(result.report_path.read_text(encoding="utf-8"))

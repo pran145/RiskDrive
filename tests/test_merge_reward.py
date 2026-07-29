@@ -38,8 +38,8 @@ def observation_pair():
     ("reason", "expected"),
     (
         (MergeTerminalReason.SUCCESS, 100.0),
-        (MergeTerminalReason.COLLISION, -100.0),
-        (MergeTerminalReason.OFF_ROAD, -100.0),
+        (MergeTerminalReason.COLLISION, -200.0),
+        (MergeTerminalReason.OFF_ROAD, -200.0),
         (MergeTerminalReason.MISSED_TAPER, -75.0),
         (MergeTerminalReason.TIME_LIMIT, -50.0),
     ),

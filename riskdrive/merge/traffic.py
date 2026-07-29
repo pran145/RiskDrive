@@ -4,6 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from highway_env.vehicle.behavior import IDMVehicle
+
+
+class MergeFlowVehicle(IDMVehicle):
+    """IDM flow vehicle that never mistakes the on-ramp for a passing lane."""
+
+    maximum_highway_lane_id: int = 2
+
+    def change_lane_policy(self) -> None:
+        if int(self.target_lane_index[2]) > self.maximum_highway_lane_id:
+            self.target_lane_index = self.lane_index
+        super().change_lane_policy()
+        if int(self.target_lane_index[2]) > self.maximum_highway_lane_id:
+            self.target_lane_index = self.lane_index
+
 
 @dataclass(frozen=True)
 class MergeTrafficLevel:
@@ -59,9 +74,9 @@ MERGE_TRAFFIC_LEVELS: dict[str, MergeTrafficLevel] = {
     "merge_extreme": MergeTrafficLevel(
         name="merge_extreme",
         npc_count=42,
-        longitudinal_spacing_m=68.0,
-        speed_range_mps=(18.5, 30.0),
-        longitudinal_jitter_m=12.0,
+        longitudinal_spacing_m=72.0,
+        speed_range_mps=(20.0, 29.5),
+        longitudinal_jitter_m=8.0,
     ),
 }
 

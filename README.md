@@ -203,6 +203,32 @@ v2 architecture, or `kinematics` for legacy models. New work intended to learn
 markings, tunnel restrictions, signaling state, and emergency actions should
 use `road_rules`.
 
+### Train the isolated on-ramp merge model
+
+The merge learner is independent from the existing highway agents. Its V2
+observation contains 42 current-state values, including the front and rear
+vehicles in the adjacent highway lane and their physical lateral motion. It
+does not receive future routes or hidden NPC intent.
+
+```bash
+python -m riskdrive.merge.training \
+  --traffic-level merge_extreme \
+  --observation-version v2 \
+  --successful-demonstrations-only \
+  --demonstration-episodes 40 \
+  --behavior-clone-epochs 50 \
+  --steps 5000 \
+  --seed 512 \
+  --run-name merge_dqn_extreme_v2
+```
+
+Training saves both the behavior-cloned checkpoint and the subsequent DQN
+checkpoint so they can be evaluated separately. The dashboard intentionally
+loads only `artifacts/merge/merge_dqn_best.zip`; copy the selected checkpoint
+to that path after held-out evaluation. The current selected checkpoint
+completed 153 of 180 fixed-seed replays across all five traffic levels with
+zero ego collisions, including 85 of 100 `merge_extreme` replays.
+
 ### Train natural-hazard avoidance
 
 The hazard curriculum progresses through legal dashed-line avoidance, stopping

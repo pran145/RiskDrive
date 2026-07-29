@@ -27,8 +27,8 @@ class MergeRewardConfig:
     """Weights with terminal outcomes dominating all shaping signals."""
 
     success_reward: float = 100.0
-    collision_penalty: float = -100.0
-    off_road_penalty: float = -100.0
+    collision_penalty: float = -200.0
+    off_road_penalty: float = -200.0
     missed_taper_penalty: float = -75.0
     time_limit_penalty: float = -50.0
     step_penalty: float = -0.01

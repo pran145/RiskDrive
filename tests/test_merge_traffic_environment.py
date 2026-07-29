@@ -39,6 +39,22 @@ def test_merge_traffic_levels_are_new_and_increasing() -> None:
     assert spacings == sorted(spacings, reverse=True)
 
 
+def test_merge_controller_has_extra_low_and_high_speed_targets() -> None:
+    env = MergeTrafficEnv({"traffic_level": "merge_extreme"})
+    try:
+        env.reset(seed=1)
+
+        assert list(env.action_type.target_speeds) == [
+            15.0,
+            20.0,
+            25.0,
+            30.0,
+            33.0,
+        ]
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("level_name", MERGE_CURRICULUM_LEVELS)
 def test_reset_places_ego_on_ramp_and_npcs_on_mainline(
     level_name: str,
@@ -122,6 +138,11 @@ def test_mainline_flow_keeps_moving_forward_without_disappearing() -> None:
         )
         assert all(float(vehicle.speed) >= 0.0 for vehicle in final_flow)
         assert not any(vehicle.crashed for vehicle in final_flow)
+        assert all(
+            int(vehicle.target_lane_index[2])
+            <= env.road_spec.rightmost_highway_lane_id
+            for vehicle in final_flow
+        )
     finally:
         env.close()
 
@@ -167,7 +188,28 @@ def test_extreme_flow_has_seeded_nonuniform_spacing_and_wider_speeds() -> None:
         assert max(jitters) <= level.longitudinal_jitter_m
         assert min(speeds) >= level.speed_range_mps[0]
         assert max(speeds) <= level.speed_range_mps[1]
-        assert max(speeds) - min(speeds) > 8.0
+        assert max(speeds) - min(speeds) > 7.0
+    finally:
+        env.close()
+
+
+def test_extreme_npcs_never_enter_the_on_ramp_lane() -> None:
+    env = MergeTrafficEnv({"traffic_level": "merge_extreme"})
+    try:
+        env.reset(seed=2)
+        idle = env.action_type.actions_indexes["IDLE"]
+
+        for _step in range(80):
+            _observation, _reward, terminated, truncated, _info = env.step(
+                idle
+            )
+            assert not terminated
+            assert not truncated
+            assert all(
+                int(vehicle.target_lane_index[2])
+                <= env.road_spec.rightmost_highway_lane_id
+                for vehicle in _flow_vehicles(env)
+            )
     finally:
         env.close()
 

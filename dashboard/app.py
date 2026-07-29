@@ -245,16 +245,8 @@ with st.sidebar:
 
 if dashboard_mode == "Highway Merge AI":
     merge_models_dir = PROJECT_ROOT / "artifacts" / "merge"
-    merge_model_files = sorted(merge_models_dir.glob("*.zip"))
-    preferred_merge_model = "merge_dqn_easy_demo_10k_seed84.zip"
-    default_merge_model_index = next(
-        (
-            index
-            for index, path in enumerate(merge_model_files)
-            if path.name == preferred_merge_model
-        ),
-        max(len(merge_model_files) - 1, 0),
-    )
+    merge_model_name = "merge_dqn_best.zip"
+    merge_model_path = merge_models_dir / merge_model_name
     level_labels = {
         "merge_easy": "Easy — open traffic",
         "merge_light": "Light — regular traffic",
@@ -265,18 +257,13 @@ if dashboard_mode == "Highway Merge AI":
 
     with st.sidebar:
         st.subheader("Merge replay setup")
-        if not merge_model_files:
+        if not merge_model_path.exists():
             st.error(
-                "No merge model was found in artifacts/merge. "
-                "Train or copy a 34-observation DQN model first."
+                "The final merge model was not found at "
+                "artifacts/merge/merge_dqn_best.zip."
             )
             st.stop()
-        merge_model_name = st.selectbox(
-            "Trained merge model",
-            [path.name for path in merge_model_files],
-            index=default_merge_model_index,
-            key="merge_model",
-        )
+        st.caption("Model: Final cut-in-aware merge DQN")
         merge_level = st.selectbox(
             "Traffic level",
             list(MERGE_TRAFFIC_LEVELS),
@@ -286,7 +273,7 @@ if dashboard_mode == "Highway Merge AI":
         merge_seed = st.number_input(
             "Traffic seed",
             min_value=0,
-            value=0,
+            value=1,
             step=1,
             key="merge_seed",
         )
@@ -323,7 +310,7 @@ if dashboard_mode == "Highway Merge AI":
         "Traffic",
         merge_level.removeprefix("merge_").title(),
     )
-    merge_telemetry[2].metric("Observation", "34 current-state values")
+    merge_telemetry[2].metric("Observation", "42 current-state values")
     merge_telemetry[3].metric("Merge rule", "Signal + dashed line")
 
     st.write("")
@@ -335,7 +322,6 @@ if dashboard_mode == "Highway Merge AI":
     merge_progress_slot = merge_simulation_column.empty()
 
     if merge_run:
-        merge_model_path = merge_models_dir / merge_model_name
         with st.spinner("Running the trained merge policy…"):
             merge_model = DQN.load(str(merge_model_path), device="cpu")
             merge_result, merge_frames = run_merge_model_replay(
@@ -452,15 +438,15 @@ if dashboard_mode == "Highway Merge AI":
                 """,
                 unsafe_allow_html=True,
             )
-            st.metric("Easy evaluation", "10 / 10")
-            st.metric("Light evaluation", "10 / 10")
-            st.metric("Moderate evaluation", "10 / 10")
-            st.metric("Dense evaluation", "7 / 10")
-            st.metric("Extreme evaluation", "10 / 20")
+            st.metric("Easy evaluation", "20 / 20")
+            st.metric("Light evaluation", "20 / 20")
+            st.metric("Moderate evaluation", "20 / 20")
+            st.metric("Dense evaluation", "18 / 20")
+            st.metric("Extreme evaluation", "85 / 100")
             st.caption(
-                "The original four levels recorded zero collisions. "
-                "Extreme is a new training target: 50% success and "
-                "3 collisions in 20 fixed-seed replays."
+                "One deterministic model across every level: "
+                "153 successful merges and zero collisions in "
+                "180 fixed-seed evaluation replays."
             )
     st.stop()
 

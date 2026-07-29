@@ -40,8 +40,8 @@ def test_replay_collects_metrics_without_future_state_or_frames() -> None:
     assert result.steps > 0
     assert result.crashed is False
     assert result.success is False
-    assert result.final_phase == "failed"
-    assert result.terminal_reason == "missed_taper"
+    assert result.final_phase == "match_speed"
+    assert result.terminal_reason == "time_limit"
     assert dict(result.requested_actions)["IDLE"] == result.steps
 
 

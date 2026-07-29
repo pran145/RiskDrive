@@ -41,6 +41,14 @@ class MergeObservationSnapshot:
     signal_on: bool
     signal_progress: float
     merge_phase: MergePhase
+    adjacent_front_present: bool = False
+    adjacent_front_gap_m: float | None = None
+    adjacent_front_relative_speed_mps: float | None = None
+    adjacent_front_rightward_speed_mps: float | None = None
+    adjacent_rear_present: bool = False
+    adjacent_rear_gap_m: float | None = None
+    adjacent_rear_relative_speed_mps: float | None = None
+    adjacent_rear_rightward_speed_mps: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         values = asdict(self)

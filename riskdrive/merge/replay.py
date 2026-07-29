@@ -64,17 +64,20 @@ def run_merge_model_replay(
     observation_shape = tuple(
         int(size) for size in model.observation_space.shape
     )
-    if observation_shape != (34,):
+    if observation_shape not in {(34,), (42,)}:
         raise ValueError(
-            "Merge replay requires a model with observation shape (34,), "
+            "Merge replay requires a model with observation shape "
+            "(34,) or (42,), "
             f"received {observation_shape}."
         )
+    observation_version = "v2" if observation_shape == (42,) else "v1"
 
     env = MergeTrafficEnv(
         {
             "traffic_level": traffic_level,
             "training_reward_enabled": True,
             "duration": 45,
+            "merge_observation_version": observation_version,
         },
         render_mode="rgb_array" if capture_frames else None,
     )

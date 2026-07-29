@@ -7,17 +7,21 @@ from typing import Any
 import numpy as np
 from highway_env.envs.common.abstract import AbstractEnv
 from highway_env.road.road import Road
-from highway_env.vehicle.behavior import IDMVehicle
 from highway_env.vehicle.kinematics import Vehicle
 
 from riskdrive.merge.control import MergeActionController, MergePhase
 from riskdrive.merge.geometry import MergeRoadSpec, build_merge_road_network
 from riskdrive.merge.observation import MergeObservationType
+from riskdrive.merge.observation_v2 import MergeObservationV2Type
 from riskdrive.merge.reward import (
     MergeRewardCalculator,
     MergeTerminalReason,
 )
-from riskdrive.merge.traffic import MERGE_TRAFFIC_LEVELS, MergeTrafficLevel
+from riskdrive.merge.traffic import (
+    MERGE_TRAFFIC_LEVELS,
+    MergeFlowVehicle,
+    MergeTrafficLevel,
+)
 
 
 class MergeTrafficEnv(AbstractEnv):
@@ -42,6 +46,7 @@ class MergeTrafficEnv(AbstractEnv):
                 },
                 "action": {
                     "type": "DiscreteMetaAction",
+                    "target_speeds": [15.0, 20.0, 25.0, 30.0, 33.0],
                 },
                 "traffic_level": "merge_easy",
                 "duration": 30,
@@ -56,6 +61,7 @@ class MergeTrafficEnv(AbstractEnv):
                 "show_trajectories": False,
                 "offroad_terminal": True,
                 "training_reward_enabled": False,
+                "merge_observation_version": "v1",
             }
         )
         return config
@@ -78,7 +84,18 @@ class MergeTrafficEnv(AbstractEnv):
 
     def define_spaces(self) -> None:
         super().define_spaces()
-        self.observation_type = MergeObservationType(self)
+        observation_version = str(
+            self.config["merge_observation_version"]
+        )
+        if observation_version == "v1":
+            self.observation_type = MergeObservationType(self)
+        elif observation_version == "v2":
+            self.observation_type = MergeObservationV2Type(self)
+        else:
+            raise ValueError(
+                "Unknown merge observation version "
+                f"{observation_version!r}; choose 'v1' or 'v2'."
+            )
         self.observation_space = self.observation_type.space()
 
     def _create_road(self) -> None:
@@ -148,7 +165,7 @@ class MergeTrafficEnv(AbstractEnv):
                     level.speed_range_mps[1],
                 )
             )
-            vehicle = IDMVehicle.make_on_lane(
+            vehicle = MergeFlowVehicle.make_on_lane(
                 self.road,
                 lane_index,
                 longitudinal=longitudinal,
@@ -159,6 +176,9 @@ class MergeTrafficEnv(AbstractEnv):
             vehicle.randomize_behavior()
             vehicle.riskdrive_merge_flow = True
             vehicle.riskdrive_merge_slot = index
+            vehicle.maximum_highway_lane_id = (
+                self.road_spec.rightmost_highway_lane_id
+            )
             vehicle.riskdrive_merge_spawn_jitter_m = (
                 longitudinal_jitter_m
             )

@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
+import torch.nn.functional as functional
 from stable_baselines3 import DQN
 from stable_baselines3.common.vec_env import DummyVecEnv, VecMonitor
 
@@ -25,9 +27,9 @@ from riskdrive.merge.traffic import (
 
 @dataclass(frozen=True)
 class MergeDQNSettings:
-    """Small, reproducible DQN configuration for the new 34-value state."""
+    """Small, reproducible DQN configuration for merge observations."""
 
-    learning_rate: float = 1e-4
+    learning_rate: float = 5e-5
     buffer_size: int = 50_000
     learning_starts: int = 1_000
     batch_size: int = 64
@@ -35,8 +37,8 @@ class MergeDQNSettings:
     train_freq: int = 4
     gradient_steps: int = 1
     target_update_interval: int = 1_000
-    exploration_fraction: float = 0.5
-    exploration_final_eps: float = 0.05
+    exploration_fraction: float = 0.25
+    exploration_final_eps: float = 0.02
     network_width: int = 128
 
 
@@ -45,6 +47,7 @@ class MergeTrainingResult:
     """Files and core metadata produced by one isolated training run."""
 
     traffic_level: str
+    observation_version: str
     seed: int
     requested_steps: int
     completed_steps: int
@@ -94,6 +97,8 @@ class MergeDemonstrationSummary:
 def make_merge_vector_env(
     traffic_level: str,
     seed: int,
+    *,
+    observation_version: str = "v1",
 ) -> VecMonitor:
     """Create one reward-enabled vector environment for the new learner."""
 
@@ -109,6 +114,7 @@ def make_merge_vector_env(
                 "traffic_level": traffic_level,
                 "training_reward_enabled": True,
                 "duration": 45,
+                "merge_observation_version": observation_version,
             }
         )
 
@@ -157,6 +163,8 @@ def prefill_merge_replay(
     *,
     traffic_level: str,
     seeds: Iterable[int],
+    observation_version: str = "v1",
+    successful_only: bool = False,
 ) -> MergeDemonstrationSummary:
     """Add legal baseline trajectories without updating DQN parameters."""
 
@@ -172,11 +180,22 @@ def prefill_merge_replay(
                 "traffic_level": traffic_level,
                 "training_reward_enabled": True,
                 "duration": 45,
+                "merge_observation_version": observation_version,
             }
         )
         try:
             observation, _info = env.reset(seed=seed)
             episodes += 1
+            episode_transitions: list[
+                tuple[
+                    np.ndarray,
+                    np.ndarray,
+                    int,
+                    float,
+                    bool,
+                    dict[str, Any],
+                ]
+            ] = []
             while True:
                 observation_type = env.observation_type
                 if not isinstance(
@@ -199,15 +218,16 @@ def prefill_merge_replay(
                     info,
                 ) = env.step(action)
                 done = terminated or truncated
-                replay_buffer.add(
-                    observation[np.newaxis, :],
-                    next_observation[np.newaxis, :],
-                    np.asarray([action]),
-                    np.asarray([reward], dtype=np.float32),
-                    np.asarray([done]),
-                    [info],
+                episode_transitions.append(
+                    (
+                        observation.copy(),
+                        next_observation.copy(),
+                        action,
+                        float(reward),
+                        done,
+                        info,
+                    )
                 )
-                transitions += 1
                 observation = next_observation
                 if done:
                     break
@@ -217,6 +237,24 @@ def prefill_merge_replay(
             )
             successes += int(success)
             crashes += int(bool(env.vehicle.crashed))
+            if success or not successful_only:
+                for (
+                    stored_observation,
+                    stored_next_observation,
+                    stored_action,
+                    stored_reward,
+                    stored_done,
+                    stored_info,
+                ) in episode_transitions:
+                    replay_buffer.add(
+                        stored_observation[np.newaxis, :],
+                        stored_next_observation[np.newaxis, :],
+                        np.asarray([stored_action]),
+                        np.asarray([stored_reward], dtype=np.float32),
+                        np.asarray([stored_done]),
+                        [stored_info],
+                    )
+                transitions += len(episode_transitions)
         finally:
             env.close()
     return MergeDemonstrationSummary(
@@ -225,6 +263,78 @@ def prefill_merge_replay(
         successes=successes,
         crashes=crashes,
     )
+
+
+def behavior_clone_merge_dqn(
+    model: DQN,
+    *,
+    epochs: int,
+    batch_size: int = 256,
+    learning_rate: float = 1e-3,
+) -> float | None:
+    """Teach the Q-network demonstrated actions before RL exploration."""
+
+    if epochs < 0:
+        raise ValueError("Behavior-cloning epochs must not be negative.")
+    if epochs == 0:
+        return None
+    replay_buffer = model.replay_buffer
+    if replay_buffer is None or replay_buffer.size() == 0:
+        raise ValueError("Behavior cloning requires demonstration transitions.")
+
+    size = replay_buffer.size()
+    observations = torch.as_tensor(
+        replay_buffer.observations[:size],
+        device=model.device,
+        dtype=torch.float32,
+    ).reshape(-1, *model.observation_space.shape)
+    actions = torch.as_tensor(
+        replay_buffer.actions[:size],
+        device=model.device,
+        dtype=torch.long,
+    ).reshape(-1)
+    optimizer = torch.optim.Adam(
+        model.q_net.parameters(),
+        lr=learning_rate,
+    )
+    action_counts = torch.bincount(
+        actions,
+        minlength=int(model.action_space.n),
+    ).to(dtype=torch.float32)
+    class_weights = torch.zeros_like(action_counts)
+    observed_actions = action_counts > 0
+    class_weights[observed_actions] = (
+        actions.shape[0]
+        / observed_actions.sum()
+        / action_counts[observed_actions]
+    )
+    class_weights = torch.clamp(class_weights, max=20.0)
+    final_loss = 0.0
+    model.q_net.train()
+    for _epoch in range(epochs):
+        permutation = torch.randperm(
+            observations.shape[0],
+            device=model.device,
+        )
+        epoch_loss = 0.0
+        batches = 0
+        for start in range(0, observations.shape[0], batch_size):
+            indices = permutation[start : start + batch_size]
+            q_values = model.q_net(observations[indices])
+            loss = functional.cross_entropy(
+                q_values,
+                actions[indices],
+                weight=class_weights,
+            )
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            epoch_loss += float(loss.detach().cpu())
+            batches += 1
+        final_loss = epoch_loss / max(batches, 1)
+    model.q_net_target.load_state_dict(model.q_net.state_dict())
+    model.q_net.eval()
+    return final_loss
 
 
 def train_merge_dqn(
@@ -236,6 +346,10 @@ def train_merge_dqn(
     run_name: str,
     settings: MergeDQNSettings | None = None,
     demonstration_episodes: int = 20,
+    observation_version: str = "v1",
+    successful_demonstrations_only: bool = False,
+    behavior_clone_epochs: int = 0,
+    resume_model: Path | None = None,
     verbose: int = 0,
 ) -> tuple[DQN, MergeTrainingResult]:
     """Train and save a brand-new merge model plus a JSON manifest."""
@@ -249,14 +363,26 @@ def train_merge_dqn(
 
     config = settings or MergeDQNSettings()
     output_dir.mkdir(parents=True, exist_ok=True)
-    env = make_merge_vector_env(traffic_level, seed)
+    env = make_merge_vector_env(
+        traffic_level,
+        seed,
+        observation_version=observation_version,
+    )
     try:
-        model = build_merge_dqn(
-            env,
-            seed=seed,
-            settings=config,
-            verbose=verbose,
-        )
+        if resume_model is None:
+            model = build_merge_dqn(
+                env,
+                seed=seed,
+                settings=config,
+                verbose=verbose,
+            )
+        else:
+            model = DQN.load(
+                str(resume_model),
+                env=env,
+                device="auto",
+            )
+        starting_timesteps = int(model.num_timesteps)
         demonstrations = prefill_merge_replay(
             model,
             traffic_level=traffic_level,
@@ -264,10 +390,23 @@ def train_merge_dqn(
                 seed + 1_000,
                 seed + 1_000 + demonstration_episodes,
             ),
+            observation_version=observation_version,
+            successful_only=successful_demonstrations_only,
         )
+        behavior_clone_loss = behavior_clone_merge_dqn(
+            model,
+            epochs=behavior_clone_epochs,
+        )
+        behavior_clone_path: Path | None = None
+        if behavior_clone_epochs:
+            behavior_clone_prefix = (
+                output_dir / f"{run_name}_behavior_clone"
+            )
+            model.save(behavior_clone_prefix)
+            behavior_clone_path = behavior_clone_prefix.with_suffix(".zip")
         model.learn(
             total_timesteps=total_steps,
-            reset_num_timesteps=True,
+            reset_num_timesteps=resume_model is None,
             progress_bar=False,
         )
         model_prefix = output_dir / run_name
@@ -277,15 +416,31 @@ def train_merge_dqn(
         report: dict[str, Any] = {
             "pipeline": "isolated_merge_dqn",
             "traffic_level": traffic_level,
+            "observation_version": observation_version,
             "seed": seed,
             "requested_steps": total_steps,
             "completed_steps": int(model.num_timesteps),
+            "new_training_steps": (
+                int(model.num_timesteps) - starting_timesteps
+            ),
             "observation_shape": list(model.observation_space.shape),
             "action_count": int(model.action_space.n),
             "training_reward_enabled": True,
             "demonstrations": asdict(demonstrations),
+            "behavior_clone": {
+                "epochs": behavior_clone_epochs,
+                "final_loss": behavior_clone_loss,
+                "checkpoint": (
+                    str(behavior_clone_path)
+                    if behavior_clone_path is not None
+                    else None
+                ),
+            },
             "settings": asdict(config),
             "model_path": str(model_path),
+            "resumed_from": (
+                str(resume_model) if resume_model is not None else None
+            ),
         }
         report_path.write_text(
             json.dumps(report, indent=2, sort_keys=True),
@@ -293,6 +448,7 @@ def train_merge_dqn(
         )
         result = MergeTrainingResult(
             traffic_level=traffic_level,
+            observation_version=observation_version,
             seed=seed,
             requested_steps=total_steps,
             completed_steps=int(model.num_timesteps),
@@ -315,11 +471,13 @@ def run_learned_merge_episode(
 ) -> MergeLearnedEpisodeResult:
     """Evaluate one deterministic episode without updating the model."""
 
+    observation_version = observation_version_for_model(model)
     env = MergeTrafficEnv(
         {
             "traffic_level": traffic_level,
             "training_reward_enabled": True,
             "duration": 45,
+            "merge_observation_version": observation_version,
         }
     )
     try:
@@ -400,6 +558,20 @@ def evaluate_merge_dqn(
     return results, tuple(summaries)
 
 
+def observation_version_for_model(model: DQN) -> str:
+    """Select the compatible merge observation from a saved model shape."""
+
+    shape = tuple(int(size) for size in model.observation_space.shape)
+    if shape == (34,):
+        return "v1"
+    if shape == (42,):
+        return "v2"
+    raise ValueError(
+        "Unsupported merge model observation shape "
+        f"{shape}; expected (34,) or (42,)."
+    )
+
+
 def save_merge_evaluation(
     *,
     results: Iterable[MergeLearnedEpisodeResult],
@@ -441,6 +613,17 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--run-name", default="merge_dqn")
     parser.add_argument("--demonstration-episodes", type=int, default=20)
+    parser.add_argument(
+        "--observation-version",
+        choices=("v1", "v2"),
+        default="v1",
+    )
+    parser.add_argument(
+        "--successful-demonstrations-only",
+        action="store_true",
+    )
+    parser.add_argument("--behavior-clone-epochs", type=int, default=0)
+    parser.add_argument("--resume-model", type=Path)
     parser.add_argument("--eval-seeds", type=int, default=5)
     return parser
 
@@ -454,6 +637,12 @@ def main() -> None:
         output_dir=args.output_dir,
         run_name=args.run_name,
         demonstration_episodes=args.demonstration_episodes,
+        observation_version=args.observation_version,
+        successful_demonstrations_only=(
+            args.successful_demonstrations_only
+        ),
+        behavior_clone_epochs=args.behavior_clone_epochs,
+        resume_model=args.resume_model,
         verbose=1,
     )
     results, summaries = evaluate_merge_dqn(
