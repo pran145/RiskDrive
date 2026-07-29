@@ -13,12 +13,19 @@ class MergeTrafficLevel:
     npc_count: int
     longitudinal_spacing_m: float
     speed_range_mps: tuple[float, float]
+    longitudinal_jitter_m: float = 0.0
 
     def __post_init__(self) -> None:
         if self.npc_count <= 0:
             raise ValueError("A merge traffic level requires at least one NPC.")
         if self.longitudinal_spacing_m <= 0:
             raise ValueError("Traffic spacing must be positive.")
+        if self.longitudinal_jitter_m < 0:
+            raise ValueError("Traffic spacing jitter must not be negative.")
+        if self.longitudinal_jitter_m > 0.4 * self.longitudinal_spacing_m:
+            raise ValueError(
+                "Traffic spacing jitter must preserve ordered flow."
+            )
         low, high = self.speed_range_mps
         if low <= 0 or high < low:
             raise ValueError("Traffic speed range must be positive and ordered.")
@@ -48,6 +55,13 @@ MERGE_TRAFFIC_LEVELS: dict[str, MergeTrafficLevel] = {
         npc_count=33,
         longitudinal_spacing_m=75.0,
         speed_range_mps=(21.0, 28.0),
+    ),
+    "merge_extreme": MergeTrafficLevel(
+        name="merge_extreme",
+        npc_count=42,
+        longitudinal_spacing_m=68.0,
+        speed_range_mps=(18.5, 30.0),
+        longitudinal_jitter_m=12.0,
     ),
 }
 

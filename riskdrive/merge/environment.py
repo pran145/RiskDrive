@@ -121,11 +121,22 @@ class MergeTrafficEnv(AbstractEnv):
             lane_id = (
                 index + lane_rotation
             ) % self.road_spec.highway_lanes
+            longitudinal_jitter_m = (
+                float(
+                    self.np_random.uniform(
+                        -level.longitudinal_jitter_m,
+                        level.longitudinal_jitter_m,
+                    )
+                )
+                if level.longitudinal_jitter_m > 0.0
+                else 0.0
+            )
             global_x = (
                 self.road_spec.highway_start_x_m
                 + 80.0
                 + group * level.longitudinal_spacing_m
                 + lane_id * 9.0
+                + longitudinal_jitter_m
             )
             lane_index, longitudinal = self._mainline_lane_at(
                 global_x,
@@ -148,6 +159,9 @@ class MergeTrafficEnv(AbstractEnv):
             vehicle.randomize_behavior()
             vehicle.riskdrive_merge_flow = True
             vehicle.riskdrive_merge_slot = index
+            vehicle.riskdrive_merge_spawn_jitter_m = (
+                longitudinal_jitter_m
+            )
             self.road.vehicles.append(vehicle)
 
     def _mainline_lane_at(

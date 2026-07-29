@@ -260,6 +260,7 @@ if dashboard_mode == "Highway Merge AI":
         "merge_light": "Light — regular traffic",
         "merge_moderate": "Moderate — busy traffic",
         "merge_dense": "Dense — smallest gaps",
+        "merge_extreme": "Extreme — turbulent tight gaps",
     }
 
     with st.sidebar:
@@ -455,7 +456,12 @@ if dashboard_mode == "Highway Merge AI":
             st.metric("Light evaluation", "10 / 10")
             st.metric("Moderate evaluation", "10 / 10")
             st.metric("Dense evaluation", "7 / 10")
-            st.caption("All four evaluation levels recorded zero collisions.")
+            st.metric("Extreme evaluation", "10 / 20")
+            st.caption(
+                "The original four levels recorded zero collisions. "
+                "Extreme is a new training target: 50% success and "
+                "3 collisions in 20 fixed-seed replays."
+            )
     st.stop()
 
 models_dir = PROJECT_ROOT / "artifacts" / "models"

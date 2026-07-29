@@ -24,6 +24,7 @@ def test_merge_traffic_levels_are_new_and_increasing() -> None:
         "merge_light",
         "merge_moderate",
         "merge_dense",
+        "merge_extreme",
     )
     counts = [
         MERGE_TRAFFIC_LEVELS[name].npc_count
@@ -145,6 +146,30 @@ def test_denser_levels_create_smaller_same_lane_starting_gaps() -> None:
     assert median_gap("merge_dense") < median_gap("merge_moderate")
     assert median_gap("merge_moderate") < median_gap("merge_light")
     assert median_gap("merge_light") < median_gap("merge_easy")
+    assert median_gap("merge_extreme") < median_gap("merge_dense")
+
+
+def test_extreme_flow_has_seeded_nonuniform_spacing_and_wider_speeds() -> None:
+    env = MergeTrafficEnv({"traffic_level": "merge_extreme"})
+    try:
+        env.reset(seed=404)
+        flow = _flow_vehicles(env)
+        level = MERGE_TRAFFIC_LEVELS["merge_extreme"]
+        jitters = [
+            float(vehicle.riskdrive_merge_spawn_jitter_m)
+            for vehicle in flow
+        ]
+        speeds = [float(vehicle.speed) for vehicle in flow]
+
+        assert len(flow) == 42
+        assert np.std(jitters) > 4.0
+        assert min(jitters) >= -level.longitudinal_jitter_m
+        assert max(jitters) <= level.longitudinal_jitter_m
+        assert min(speeds) >= level.speed_range_mps[0]
+        assert max(speeds) <= level.speed_range_mps[1]
+        assert max(speeds) - min(speeds) > 8.0
+    finally:
+        env.close()
 
 
 def test_unknown_merge_traffic_level_is_rejected() -> None:

@@ -50,7 +50,13 @@ def test_merge_observation_has_stable_named_normalized_shape() -> None:
 
 @pytest.mark.parametrize(
     "level_name",
-    ("merge_easy", "merge_light", "merge_moderate", "merge_dense"),
+    (
+        "merge_easy",
+        "merge_light",
+        "merge_moderate",
+        "merge_dense",
+        "merge_extreme",
+    ),
 )
 @pytest.mark.parametrize("seed", (0, 17, 105))
 def test_merge_observation_shape_is_fixed_across_levels_and_seeds(
